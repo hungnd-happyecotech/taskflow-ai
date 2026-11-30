@@ -22,8 +22,13 @@ _PATTERNS = [
     # chuỗi dạng JWT (3 đoạn base64url, đoạn đầu bắt đầu bằng eyJ)
     (re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*"), "[REDACTED]"),
     # key=value / key: value với khóa nhạy cảm
-    (re.compile(r"(?i)\b(password|passwd|pwd|secret|token|refreshToken|access[_-]?token|api[_-]?key|authorization)"
-                r"(\s*[=:]\s*)[^\s\"',;&]+"), r"\1\2[REDACTED]"),
+    (re.compile(r"(?i)(?<![A-Za-z0-9])((?:client|refresh|access|id)?[_-]?(?:password|passwd|pwd|secret|token)|api[_-]?key|authorization)"
+                r"(\s*[=:]\s*)[^\s\"',;&\\]+"), r"\1\2[REDACTED]"),
+    # URL có userinfo: scheme://user:pass@host
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@"), r"\1[REDACTED]@"),
+    # JSON bị escape (một hoặc nhiều lớp): \"token\": \"xxx\"
+    (re.compile(rf"(?i)(\\+\")({_SENSITIVE})(\\+\")(\s*[:=]\s*)(\\+\")((?:(?!\\+\").)*)(\\+\")"),
+     r"\1\2\3\4\5[REDACTED]\7"),
 ]
 
 

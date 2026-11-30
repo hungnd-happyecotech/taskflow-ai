@@ -179,6 +179,26 @@ def test_n01_gate_that_comes_back_complete_from_create_is_not_accepted(fake, db)
     assert run.gates_passed == 0 and run.state != "WAIT_GATE_2"
 
 
+def test_n07_gate_completed_after_preview_is_detected_even_when_create_returns_echo(fake, db):
+    """N07: HRM thật trả bản echo ở lần tạo đầu (status/completedById null) ⇒ phải đọc lại task bằng GET trước khi coi cổng hợp lệ."""
+    fake.create_echo = True
+    p = planner_for(fake, db, "u-lead")
+    orig = fake._create
+
+    def drifted(req, user):
+        r = orig(req, user)
+        body = json.loads(req.content)
+        if body["title"].startswith("Cổng 1"):               # cờ status đổi sau preview ⇒ H đóng dấu người tạo là người hoàn thành
+            tid = r.json()["data"]["id"]
+            fake.tasks[tid].update(statusId=COMPLETE, completedById=user)
+        return r
+    fake._create = drifted
+    plan = p.preview(WORK, "tpl-1", "2026-12-01")
+    run = p.start(plan.plan_id, plan.plan_hash, request_id="r1")
+    assert run.gates_passed == 0 and run.state != "WAIT_GATE_2"
+    assert fake.write_count("/api/task/update-status") == 0
+
+
 # ================================================================ C08
 def test_c08_radius_is_carried_from_preview_to_create_and_contract(fake, db):
     for it in fake.preview_items:

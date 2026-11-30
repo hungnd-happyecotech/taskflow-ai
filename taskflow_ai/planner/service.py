@@ -628,7 +628,8 @@ class Planner:
                 raise HrmApiError(msg, 409) from None
             raise
         st.op_state, st.task_id, st.task_code = "CREATED", found["id"], found.get("code")
-        if ps.is_gate and _is_complete(found):         # N01: cổng sinh ra đã "hoàn thành" ⇒ không phải một lần duyệt thật
+        # N01/N07: lần tạo đầu HRM chỉ trả bản echo của request (status/completedById null) ⇒ PHẢI đọc lại bằng GET
+        if ps.is_gate and _is_complete(self.client.task_get_by_id(st.task_id)):  # cổng sinh ra đã "hoàn thành" ⇒ không phải lần duyệt thật
             st.tainted = True
             self._event(ctx, "gate_created_complete", {"step_id": ps.step_id, "task_id": st.task_id})
         self._save_step(ctx, st)

@@ -200,6 +200,10 @@ class FakeHrm:
         if key:
             t["_key"], t["_hash"] = key, h
         self.tasks[tid] = t
+        if getattr(self, "create_echo", False):        # H TaskService.cs:1104-1159: lần tạo ĐẦU trả bản echo của request
+            echo = {k: v for k, v in t.items() if not k.startswith("_") and k not in ("completedById",)}
+            echo.update(status=None, completedById=None, completedDate=None)
+            return ok(echo)
         return ok(self.view(t))
 
     def _paging(self, q: dict[str, str]) -> httpx.Response:
