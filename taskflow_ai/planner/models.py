@@ -30,6 +30,15 @@ class PlanStep(BaseModel):
     gate_no: int | None = None
     priority: int | None = None
     tags: str = ""
+    # Trường lấy từ preview (TaskApplyItem) để mang sang POST /task/create (C07/C08)
+    status_id: str | None = None
+    description: str | None = None
+    task_type: int | None = None
+    estimated_hours: float | None = None
+    position_ids: list[str] = Field(default_factory=list)
+    follower_ids: list[str] = Field(default_factory=list)
+    checklist_titles: list[str] = Field(default_factory=list)
+    assignee_resolved: bool = True       # preview có tên người nhận (HRM resolve được ID)
 
 
 class Plan(BaseModel):
@@ -38,6 +47,7 @@ class Plan(BaseModel):
     work_code: str
     template_id: str
     template_version: int | None = None
+    template_fingerprint: str | None = None   # hash nội dung mẫu (R08), không chỉ số version
     apply_date: str
     parent_task_id: str | None = None
     project_id: str | None = None
@@ -85,6 +95,7 @@ class Run(BaseModel):
     next_root: int = 0
     gates_passed: int = 0
     accepted_template_version: int | None = None   # người dùng đã chấp nhận mẫu đổi version
+    accepted_template_fingerprint: str | None = None   # …và nội dung mẫu tương ứng (R08)
 
 
 class RunView(BaseModel):

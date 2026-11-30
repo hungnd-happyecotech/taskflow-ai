@@ -1,11 +1,13 @@
 """FastMCP server: tool nghiệp vụ cho AI Task Planner (stdio mặc định, --http streamable).
 
 Cấu hình qua env: HRM_BASE_URL, HRM_TOKEN (bắt buộc, chỉ cần khi gọi tool đầu tiên);
-HRM_REFRESH_TOKEN, HRM_USER_ID, HRM_COMPLETE_STATUS_ID, TASKFLOW_AI_DB, HRM_TIMEOUT (tuỳ chọn).
+HRM_REFRESH_TOKEN, HRM_IDENTITY (cần cho refresh), HRM_COMPLETE_STATUS_ID, TASKFLOW_AI_DB, HRM_TIMEOUT,
+ALLOW_TEXT_CONFIRMATION (mặc định false) (tuỳ chọn). Actor lấy từ GET /api/auth/me, không cấu hình được.
 """
 from __future__ import annotations
 
 import argparse
+import os
 import threading
 from typing import Annotated, Callable
 
@@ -15,7 +17,7 @@ from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
 from .client import HrmClient, HrmError
-from .config import Settings
+from .config import Settings, env_flag
 from .planner import Planner, PlannerError, Store
 
 WorkCode = Annotated[str, Field(pattern=r"^[A-Za-z0-9._-]{1,64}$", description="Mã đầu mục HRM, vd DA001-507")]
@@ -30,12 +32,17 @@ class Section(BaseModel):
 
 def planner_from_env() -> Planner:
     s = Settings.from_env()
-    client = HrmClient(s.base_url, s.token.get_secret_value(), timeout=s.timeout, user_id=s.user_id,
+    client = HrmClient(s.base_url, s.token.get_secret_value(), timeout=s.timeout, identity=s.identity,
                        refresh_token=s.refresh_token.get_secret_value() if s.refresh_token else None)
     return Planner(Store(s.db_path), client, complete_status_id=s.complete_status_id)
 
 
-def create_server(planner_factory: Callable[[], Planner] = planner_from_env) -> FastMCP:
+def create_server(planner_factory: Callable[[], Planner] = planner_from_env,
+                  allow_text_confirmation: bool | None = None) -> FastMCP:
+    """``allow_text_confirmation`` (mặc định đọc env ALLOW_TEXT_CONFIRMATION, mặc định false): cho phép
+    duyệt cổng bằng câu chữ khi client không có elicitation. Mặc định TẮT (fail-closed)."""
+    allow_text = env_flag(os.environ.get("ALLOW_TEXT_CONFIRMATION")) if allow_text_confirmation is None \
+        else allow_text_confirmation
     mcp = FastMCP("taskflow-ai", instructions=(
         "AI Task Planner cho HRM/TaskFlow. Quy trình: plan_preview → (xem issues) → plan_start dry_run=true → "
         "plan_start. Planner tạo việc 1 + việc con rồi DỪNG ở Cổng 1. Chỉ người duyệt thật được duyệt cổng: "
@@ -109,10 +116,11 @@ def create_server(planner_factory: Callable[[], Planner] = planner_from_env) -> 
             run_id: RunId,
             gate_no: Annotated[int, Field(ge=1, le=20, description="Số cổng (1, 2, …)")],
             ctx: Context,
-            user_confirmation: Annotated[str | None, Field(max_length=1000, description="CHỈ dùng khi client không hỗ trợ elicitation: câu xác nhận NGUYÊN VĂN của người duyệt, nêu rõ mã đầu mục và 'cổng N'")] = None) -> dict:
+            user_confirmation: Annotated[str | None, Field(max_length=1000, description="CHỈ dùng khi client không hỗ trợ elicitation VÀ server bật ALLOW_TEXT_CONFIRMATION: câu xác nhận NGUYÊN VĂN của người duyệt, nêu rõ mã đầu mục và 'cổng N'; câu có phủ định (không/chưa/hủy/reject/đừng) bị từ chối")] = None) -> dict:
         """Ghi nhận người dùng duyệt cổng. Server hỏi xác nhận tường minh qua MCP elicitation (hộp thoại do
-        client hiển thị cho người dùng, agent không giả mạo được). Chỉ khi client KHÔNG hỗ trợ elicitation mới
-        dùng user_confirmation: dán nguyên văn câu người duyệt vừa xác nhận trong chat (có mã đầu mục và
+        client hiển thị cho người dùng, agent không giả mạo được). Nếu client KHÔNG hỗ trợ elicitation thì
+        mặc định bị từ chối; chỉ khi server bật ALLOW_TEXT_CONFIRMATION mới dùng user_confirmation: dán nguyên
+        văn câu người duyệt vừa xác nhận trong chat (có mã đầu mục và
         'cổng N'); tuyệt đối không tự suy diễn hay tự duyệt. Server đặt việc 'Cổng' hoàn thành bằng token của
         chính người duyệt (phải là assignee của việc cổng), ghi audit người duyệt + thời điểm + kênh xác nhận,
         rồi tiếp tục run."""
@@ -123,6 +131,10 @@ def create_server(planner_factory: Callable[[], Planner] = planner_from_env) -> 
         except Exception:                                                   # client không hỗ trợ elicitation
             res = None
         if res is None:
+            if not allow_text:
+                raise ToolError("Client cần hỗ trợ elicitation (MCP) để người duyệt xác nhận trực tiếp; duyệt bằng "
+                                "câu chữ đang tắt (ALLOW_TEXT_CONFIRMATION=false). Hoặc người duyệt hoàn thành "
+                                "việc 'Cổng' ngay trên HRM bằng tài khoản của mình rồi gọi plan_resume")
             if not user_confirmation:
                 raise ToolError("Client không hỗ trợ elicitation: cần tham số user_confirmation chứa câu xác nhận "
                                 f"nguyên văn của người duyệt, nêu rõ mã {work_code} và 'cổng {gate_no}'")
@@ -139,7 +151,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(
         prog="python -m taskflow_ai.server",
         description="MCP server AI Task Planner (HRM/TaskFlow). Mặc định stdio; cấu hình qua env "
-                    "HRM_BASE_URL, HRM_TOKEN (+ HRM_REFRESH_TOKEN, HRM_USER_ID, HRM_COMPLETE_STATUS_ID, TASKFLOW_AI_DB).")
+                    "HRM_BASE_URL, HRM_TOKEN (+ HRM_REFRESH_TOKEN, HRM_IDENTITY, HRM_COMPLETE_STATUS_ID, "
+                    "TASKFLOW_AI_DB, ALLOW_TEXT_CONFIRMATION).")
     ap.add_argument("--http", action="store_true", help="chạy streamable-HTTP thay vì stdio (cần xác thực từng người ở lớp trước)")
     ap.add_argument("--host", default="127.0.0.1", help="host cho --http (mặc định 127.0.0.1)")
     ap.add_argument("--port", type=int, default=8000, help="port cho --http (mặc định 8000)")

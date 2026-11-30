@@ -1,0 +1,27 @@
+{
+  "_source": "gộp các mẫu nhỏ; mỗi mục ghi nguồn hrm file:dòng",
+  "refresh_request": {
+    "_source": "hrm api/WebApi/Controllers/AuthController.cs:122-127; api/Application/Auth/Dtos/LoginDto.cs:86-92 (RefreshRequest: Identity+RefreshToken, cả hai [Required]); AuthService.cs:439-447",
+    "keys": ["identity", "refreshToken"]
+  },
+  "update_status_request": {
+    "_source": "hrm api/WebApi/Controllers/TaskController.cs:178-194 (UpdateStatusRequest.StatusId)",
+    "keys": ["statusId"]
+  },
+  "update_status_response": {
+    "_source": "hrm api/Application/TaskServices/TaskService.cs:1922-1924 (data là CHUỖI thông báo, không phải task)",
+    "data_type": "string"
+  },
+  "status_get_all_item": {
+    "_source": "hrm api/WebApi/Controllers/TaskController.cs:326-335 (GET /api/task/status/get-all); api/Application/TaskServices/Dtos/TaskStatusModel.cs:6-58",
+    "keys": ["id", "name", "order", "isComplete", "isOutProcess"]
+  },
+  "attachment_get_by_entity_query": {
+    "_source": "hrm api/Application/AttachmentServices/AttachmentService.cs:145-162 (lọc entityId + entityType + fileGroup + IsDeleted=false)",
+    "keys": ["entityId", "entityType", "fileGroup"]
+  },
+  "conflict_409": {
+    "_source": "hrm api/WebApi/Controllers/TaskController.cs:136-139 (ErrorCode 409 => HTTP 409 Conflict); TaskService.cs:910-918",
+    "status": 409
+  }
+}

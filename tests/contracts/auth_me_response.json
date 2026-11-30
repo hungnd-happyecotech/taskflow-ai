@@ -1,0 +1,16 @@
+{
+  "_source": "hrm api/WebApi/Controllers/AuthController.cs:83-90 (GET /api/auth/me); api/Application/Auth/AuthService.cs:365-384 (GetMeAsync: id = GUID HRM, database = tenant); SsoEs256.cs:333-345,380-395 (sub SSO được resolve sang GUID HRM)",
+  "_data_keys_required": ["id", "database"],
+  "isSuccess": true,
+  "errorCode": 0,
+  "message": null,
+  "data": {
+    "id": "00000000-0000-0000-0000-000000000003",
+    "userName": "dev",
+    "fullName": "Dev",
+    "database": "tenant-a",
+    "ssoId": "sso-subject-123",
+    "role": "User",
+    "isRootAdmin": false
+  }
+}

@@ -33,7 +33,7 @@ def fake():
 
 def make_server(fake, tmp_path, user="u-dev"):
     p = planner_for(fake, str(tmp_path / "s.db"), user)
-    return srv.create_server(lambda: p)
+    return srv.create_server(lambda: p, allow_text_confirmation=True)   # fallback chữ: bật tường minh (mặc định TẮT)
 
 
 def test_lists_exactly_the_business_tools_with_clear_descriptions(fake, tmp_path):

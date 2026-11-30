@@ -1,0 +1,21 @@
+{
+  "_source": "hrm api/Application/TaskServices/Dtos/TaskModel.cs:181-189 (Title), :256 (AssigneeId), :286 (StatusId), :301-311 (TaskType/EstimatedHours/SortOrder/Tags), :425-445 (Checklists/FollowerIds/TaskPositions); api/WebApi/Controllers/TaskController.cs:127-139 (header Idempotency-Key); api/Application/TaskServices/Dtos/TaskPositionModel.cs:9-16; TaskModel.cs:570-580 (TaskChecklistModel)",
+  "_required": ["title", "projectId", "parentTaskId", "assigneeId", "statusId"],
+  "title": "Việc 1: Phân tích",
+  "description": "Mô tả",
+  "projectId": "00000000-0000-0000-0000-000000000001",
+  "parentTaskId": "00000000-0000-0000-0000-000000000002",
+  "assigneeId": "00000000-0000-0000-0000-000000000003",
+  "reporterId": "00000000-0000-0000-0000-000000000004",
+  "statusId": "00000000-0000-0000-0000-000000000005",
+  "priority": 1,
+  "taskType": 1,
+  "startDate": "2026-12-01T08:00:00",
+  "dueDate": "2026-12-02T17:00:00",
+  "estimatedHours": 4.5,
+  "sortOrder": 1,
+  "tags": "planner:DA001-507:d1",
+  "followerIds": ["00000000-0000-0000-0000-000000000006"],
+  "checklists": [{"title": "Kiểm tra A", "sortOrder": 1}],
+  "taskPositions": [{"positionId": "00000000-0000-0000-0000-000000000007"}]
+}

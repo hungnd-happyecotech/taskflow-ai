@@ -21,13 +21,16 @@ uv run python -m taskflow_ai.server --help
 |---|---|---|
 | `HRM_BASE_URL` | có | URL API HRM, vd `https://hrm.example.com` |
 | `HRM_TOKEN` | có | Token của **chính bạn** (xem "Cấp token DEV") |
-| `HRM_REFRESH_TOKEN` | không | Cho phép tự làm mới token hết hạn |
-| `HRM_USER_ID` | không | Id người dùng nếu không suy ra được từ JWT |
+| `HRM_REFRESH_TOKEN` | không | Cho phép tự làm mới token hết hạn (cần thêm `HRM_IDENTITY`) |
+| `HRM_IDENTITY` | khi dùng refresh | Định danh đăng nhập; HRM `POST /api/auth/refresh` yêu cầu `{identity, refreshToken}` |
+| `ALLOW_TEXT_CONFIRMATION` | không | Mặc định `false`. `true` = cho duyệt cổng bằng câu chữ khi client không có elicitation (xem "Rủi ro đã biết") |
 | `HRM_COMPLETE_STATUS_ID` | để duyệt cổng | Id trạng thái `IsComplete` dùng đặt việc "Cổng" hoàn thành |
 | `TASKFLOW_AI_DB` | không | Đường dẫn SQLite trạng thái + audit (mặc định `~/.taskflow-ai/state.db`) |
 | `HRM_TIMEOUT` | không | Timeout HTTP giây (mặc định 30) |
 
-Server đọc biến khi gọi tool đầu tiên; không in token ra log.
+Server đọc biến khi gọi tool đầu tiên; không in token ra log. Danh tính (actor) **không cấu hình được**: lấy từ
+`GET /api/auth/me` (GUID người dùng HRM + tenant), tra lại khi token đổi; thông báo lỗi HRM được che token/mật khẩu và
+cắt độ dài trước khi vào state/audit.
 
 ## Cấu hình MCP client
 
@@ -97,12 +100,44 @@ plan_preview (không ghi HRM)
 - Sau Cổng 1: biên bản của việc do chính bạn làm được đăng ngay; việc của người khác giữ nháp tới khi Cổng 2 duyệt.
 - **Duyệt cổng** (`plan_approve_gate`): chỉ assignee của việc cổng, bằng token của chính họ.
   Server hỏi bằng MCP elicitation (hộp thoại client hiển thị cho người dùng). Client không hỗ trợ elicitation
-  (hoặc giao thức 2026-07-28 không có kênh ngược) thì truyền `user_confirmation` = câu nguyên văn của người duyệt,
-  có mã đầu mục + "cổng N". Audit ghi người duyệt, thời điểm, kênh (`elicitation`/`confirmation_text`).
-- **Mẫu đổi version giữa chừng**: `plan_start` từ chối nếu version khác lúc preview; `plan_resume` dừng ở
-  `BLOCKED_TEMPLATE_CHANGED` (không tạo việc mới) tới khi người dùng xem mẫu và gọi lại với `accept_template_version=<version mới>`.
-- Mọi ghi HRM idempotent: marker `planner:<mã>:<step>` trong Tags; file biên bản tên có hash nội dung nên upload lại sau
-  timeout/crash không tạo trùng; bản cũ do planner tạo bị xoá sau khi bản mới chắc chắn tồn tại.
+  (hoặc giao thức 2026-07-28 không có kênh ngược) thì `plan_approve_gate` **từ chối** và báo cần client hỗ trợ
+  elicitation, trừ khi bật `ALLOW_TEXT_CONFIRMATION=true`: khi đó truyền `user_confirmation` = câu nguyên văn của
+  người duyệt (mã đầu mục + "cổng N"); câu chứa phủ định (không/chưa/hủy/reject/đừng…) bị từ chối. Audit ghi người
+  duyệt, thời điểm, kênh (`elicitation`/`confirmation_text`), câu xác nhận đã che bí mật và cắt 500 ký tự.
+- **Cổng fail-closed**: cổng chỉ qua khi HRM trả `completedById` KHÔNG null và đúng người duyệt (assignee việc cổng).
+  Việc cổng hoàn thành mà thiếu `completedById` (dữ liệu cũ) vẫn `WAIT_GATE_n` kèm cảnh báo rõ ở `last_error`.
+- **Mẫu đổi giữa chừng** (so cả `version` lẫn hash nội dung mẫu — sửa mẫu chưa khóa không tự tăng version):
+  `plan_start` từ chối nếu mẫu đã đổi từ lúc preview; `plan_resume` dừng ở `BLOCKED_TEMPLATE_CHANGED` (không tạo việc
+  mới) tới khi người dùng xem mẫu và gọi lại với `accept_template_version=<version hiện tại>`. Khi chấp nhận, planner
+  dựng lại snapshot: giữ nguyên việc/giai đoạn đã tạo, lấy bản mới cho phần chưa tạo, và từ chối nếu người nhận không còn hợp lệ.
+- Mọi `POST /api/task/create` gửi header `Idempotency-Key = taskflow-ai:<tenant>:<mã đầu mục>:<step_id>` (tenant từ
+  `/auth/me`). Mất phản hồi sau khi ghi ⇒ planner gửi lại cùng khóa+payload: HRM trả task cũ (200), khác payload ⇒ 409
+  (planner báo xung đột, không tạo thêm). Marker `planner:<mã>:<step>` vẫn nằm trong Tags chỉ để truy vết, không dùng
+  để tìm. File biên bản tên có hash nội dung nên upload lại sau timeout/crash không tạo trùng; bản cũ do planner tạo
+  bị xoá sau khi bản mới chắc chắn tồn tại. Tên file chỉ gồm `[A-Za-z0-9._-]`.
+- Hợp đồng HRM: `tests/contracts/*.json` là JSON mẫu sát DTO hrm (ghi nguồn file:dòng); `tests/fake_hrm.py` phải khớp
+  mẫu và test so khớp. Task dùng `title` + `statusId` hợp lệ (từ preview, hoặc trạng thái khởi tạo của `status/get-all`);
+  preview/get-paging là GET + `page`/`pageSize`, duyệt đủ `totalPages`.
+
+## Rủi ro đã biết
+
+Không sửa trong repo này (thuộc HRM hoặc ngoài phạm vi); nguồn: rà soát độc lập `hrm-ai-task-planner.review.md`.
+
+- **Duyệt thật = việc "Cổng" trên HRM do đúng người đặt hoàn thành.** Elicitation/câu chữ chỉ là lớp xác nhận phía
+  MCP; bằng chứng cuối cùng là `completedById` của việc cổng trên HRM. Nếu `ALLOW_TEXT_CONFIRMATION=true`, câu xác nhận
+  do caller truyền nên một agent độc hại có thể tự sinh câu hợp lệ (chỉ khi token đang chạy là của chính người duyệt);
+  để mặc định `false` ở môi trường dùng chung.
+- **R02** — Scope delegated không ràng buộc đối tượng: HRM `DelegationGuardFilter.cs:13–21` chỉ kiểm scope theo action;
+  `TaskService.cs:682–694,930–981,1813–1849` và `AttachmentService.cs:145–209,408–435` không kiểm quyền theo dự án/task/nhóm
+  tệp; cờ `IgnoreProjectMember` (`TaskModel.cs:117`, `TaskService.cs:482–496`). Cần sửa phía HRM.
+- **R03** — Apply template bằng token thường còn tin `ActorUserId` trong body: `TaskTemplateApplyController.cs:87–95`,
+  `TaskTemplateApplyService.cs:250–258,500–504`. Planner này không gọi apply; HRM có sẵn.
+- **R05** — Race sinh mã `max+1` dưới cùng cha: `TaskService.cs:944,3135–3178`, `AppDbContext.cs:171–173` (index thường,
+  không unique). Hai khóa khác nhau có thể sinh cùng mã. Cần cấp mã nguyên tử phía HRM.
+- **R06** — Replay idempotent có thể bỏ qua phần ghi dở (vị trí/follower/checklist ghi sau khi lưu task):
+  `TaskService.cs:905–918,979–992,1106–1120`. Sau replay nên đối chiếu `followerIds/checklists/taskPositions` của task trả về.
+- **R07** — Upload attachment tải Cloud trước khi lưu row, không bù trừ; xoá không xoá blob Cloud:
+  `AttachmentService.cs:179–236,408–458`. Có thể còn blob mồ côi trên Cloud.
 
 ## Biên bản `.docx`
 

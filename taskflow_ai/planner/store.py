@@ -88,6 +88,10 @@ class Store:
             self._db.execute("UPDATE steps SET data=? WHERE run_id=? AND step_id=?",
                              (s.model_dump_json(), run_id, s.step_id))
 
+    def add_step(self, run_id: str, s: StepState) -> None:
+        with self._lock:
+            self._db.execute("INSERT OR IGNORE INTO steps VALUES(?,?,?)", (run_id, s.step_id, s.model_dump_json()))
+
     def load_steps(self, run_id: str) -> dict[str, StepState]:
         rows = self._db.execute("SELECT data FROM steps WHERE run_id=?", (run_id,)).fetchall()
         out = [StepState.model_validate_json(r[0]) for r in rows]

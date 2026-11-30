@@ -7,9 +7,10 @@ import pytest
 from taskflow_ai.client import (AmbiguousWriteError, HrmApiError, HrmAuthError, HrmClient,
                                 WriteBlocked, ReadOnlyClient)
 from taskflow_ai.config import Settings
-from tests.fake_hrm import COMPLETE, FakeHrm, ok, preview_fixture
+from tests.fake_hrm import COMPLETE, TODO, FakeHrm, ok, preview_fixture
 
 SECRET = "tok-u-dev"
+NEW = {"title": "a", "statusId": TODO, "projectId": "proj-1"}
 
 
 def make(fake: FakeHrm, **kw) -> HrmClient:
@@ -32,13 +33,6 @@ def test_settings_missing_env(monkeypatch):
         Settings.from_env()
 
 
-def test_current_user_from_jwt_claim():
-    import base64
-    p = base64.urlsafe_b64encode(json.dumps({"nameid": "u-9"}).encode()).rstrip(b"=").decode()
-    c = HrmClient("https://x", f"h.{p}.s", transport=FakeHrm().transport)
-    assert c.current_user_id == "u-9"
-
-
 def test_unwraps_envelope_and_sends_bearer():
     fake = FakeHrm(preview_fixture())
     items = make(fake).template_apply_preview("tpl-1", "2026-12-01")
@@ -47,8 +41,17 @@ def test_unwraps_envelope_and_sends_bearer():
 
 def test_success_false_with_http_200_raises():
     fake = FakeHrm()
-    with pytest.raises(HrmApiError, match="name required"):
-        make(fake).task_create({"name": ""})
+    fake.faults.append(lambda r: httpx.Response(200, json={"isSuccess": False, "message": "lỗi nghiệp vụ"})
+                       if r.url.path == "/api/task/create" else None)
+    with pytest.raises(HrmApiError, match="lỗi nghiệp vụ"):
+        make(fake).task_create(NEW)
+
+
+def test_http_400_with_envelope_raises_with_message():
+    fake = FakeHrm()
+    with pytest.raises(HrmApiError, match="Tiêu đề công việc bắt buộc") as e:
+        make(fake).task_create({"title": "", "statusId": TODO})
+    assert e.value.status == 400
 
 
 def test_get_retries_on_5xx_then_succeeds():
@@ -76,7 +79,7 @@ def test_create_not_retried_on_5xx_is_ambiguous():
     fake = FakeHrm()
     fake.faults.append(lambda r: httpx.Response(502, json={}) if r.url.path == "/api/task/create" else None)
     with pytest.raises(AmbiguousWriteError):
-        make(fake).task_create({"name": "a"})
+        make(fake).task_create(NEW)
     assert [c for c in fake.calls if c[1] == "/api/task/create"] == [("POST", "/api/task/create")]
 
 
@@ -84,7 +87,7 @@ def test_create_timeout_after_commit_is_ambiguous_and_not_retried():
     fake = FakeHrm()
     fake.drop_after_commit.add("/api/task/create")
     with pytest.raises(AmbiguousWriteError):
-        make(fake).task_create({"name": "a", "tags": "m"})
+        make(fake).task_create({**NEW, "tags": "m"})
     assert len(fake.tasks) == 2  # parent + 1 (đã commit, không bị tạo lần 2)
 
 
@@ -97,14 +100,14 @@ def test_429_retried_even_for_writes():
             n["c"] += 1
             return httpx.Response(429, headers={"retry-after": "0"}, json={})
     fake.faults.append(limited)
-    t = make(fake).task_create({"name": "a"})
-    assert t["name"] == "a" and len(fake.tasks) == 2
+    t = make(fake).task_create(NEW)
+    assert t["title"] == "a" and len(fake.tasks) == 2
 
 
 def test_401_refreshes_once_and_retries():
     fake = FakeHrm()
     fake.valid_tokens = set()          # token hiện tại bị coi hết hạn
-    c = make(fake, refresh_token="rt-u-dev")
+    c = make(fake, refresh_token="rt-u-dev", identity="dev@example.test")
     assert c.task_get_by_id("parent-507")["id"] == "parent-507"
     assert fake.refresh_calls == 1
 
@@ -127,9 +130,10 @@ def test_token_never_logged(caplog):
 
 def test_update_status_patch_body():
     fake = FakeHrm()
-    t = make(fake).task_update_status("parent-507", COMPLETE)
-    assert t["isComplete"] is True
+    assert isinstance(make(fake).task_update_status("parent-507", COMPLETE), str)
+    assert json.loads(fake.requests[-1]["body"]) == {"statusId": COMPLETE}
     assert fake.writes[0][:2] == ("/api/task/update-status", "PATCH")
+    assert make(fake).task_get_by_id("parent-507")["status"]["isComplete"] is True
 
 
 def test_attachment_roundtrip():
@@ -147,7 +151,7 @@ def test_read_only_client_blocks_writes_allows_reads():
     ro = ReadOnlyClient(make(fake))
     assert ro.task_get_by_id("parent-507")["id"] == "parent-507"
     with pytest.raises(WriteBlocked):
-        ro.task_create({"name": "x"})
+        ro.task_create(NEW)
     with pytest.raises(WriteBlocked):
         ro.task_update_status("parent-507", COMPLETE)
     assert fake.writes == []

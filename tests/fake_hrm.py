@@ -1,9 +1,23 @@
 """In-memory HRM giả dựa trên httpx.MockTransport. KHÔNG gọi mạng thật.
 
-Token hợp lệ có dạng ``tok-<userId>``. Mọi lệnh ghi được ghi vào ``self.writes``.
+Mô phỏng ĐÚNG hợp đồng HRM thật (xem tests/contracts/*.json, kèm nguồn file:dòng bên hrm):
+- Envelope camelCase ``{isSuccess, errorCode, message, data}``.
+- ``GET /api/task/get-paging`` (query ``page``/``pageSize``) trả ``PagedResult``
+  ``{currentPage,totalPages,pageSize,totalCount,items}``; chỉ task gốc, kèm ``subTasks``;
+  ``keyword`` khớp mã/tiêu đề (KHÔNG khớp tags).
+- Task dùng ``title`` (không ``name``), ``statusId`` bắt buộc hợp lệ; cờ hoàn thành nằm trong ``status``;
+  ``completedById`` ở cấp ngoài (null nếu chưa có).
+- ``POST /api/task/create`` nhận header ``Idempotency-Key``: cùng khóa+cùng payload ⇒ 200 trả task cũ,
+  khác payload ⇒ 409.
+- ``PATCH /api/task/update-status/{id}`` trả CHUỖI trong ``data``.
+- ``POST /api/auth/refresh`` yêu cầu ``{identity, refreshToken}``.
+- ``GET /api/auth/me`` trả GUID người dùng HRM (``id``) + ``database`` (tenant).
+
+Token hợp lệ có dạng ``tok-<userId>[.<phần JWT tuỳ ý>]``. Mọi lệnh ghi được ghi vào ``self.writes``.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from typing import Any, Callable
@@ -14,21 +28,31 @@ import httpx
 COMPLETE = "st-done"
 TODO = "st-todo"
 CANCELLED = "st-cancel"
+TENANT = "tenant-a"
 STATUSES = {
-    TODO: {"id": TODO, "isComplete": False, "isOutProcess": False},
-    COMPLETE: {"id": COMPLETE, "isComplete": True, "isOutProcess": False},
-    CANCELLED: {"id": CANCELLED, "isComplete": False, "isOutProcess": True},
+    TODO: {"id": TODO, "name": "Chưa làm", "order": 1, "isComplete": False, "isOutProcess": False},
+    COMPLETE: {"id": COMPLETE, "name": "Hoàn thành", "order": 2, "isComplete": True, "isOutProcess": False},
+    CANCELLED: {"id": CANCELLED, "name": "Huỷ", "order": 3, "isComplete": False, "isOutProcess": True},
 }
 WRITE_PATHS = ("/api/task/create", "/api/task/update-status", "/api/attachment/create",
                "/api/attachment/delete")
+_HASH_FIELDS = ("title", "description", "projectId", "parentTaskId", "assigneeId", "reporterId", "statusId",
+                "priority", "taskType", "startDate", "dueDate", "estimatedHours", "tags")
 
 
 def ok(data: Any = None, status: int = 200) -> httpx.Response:
-    return httpx.Response(status, json={"isSuccess": True, "data": data})
+    return httpx.Response(status, json={"isSuccess": True, "errorCode": 0, "message": None, "data": data})
 
 
-def fail(msg: str, status: int = 200) -> httpx.Response:
-    return httpx.Response(status, json={"isSuccess": False, "message": msg})
+def fail(msg: str, status: int = 200, code: int = 0) -> httpx.Response:
+    return httpx.Response(status, json={"isSuccess": False, "errorCode": code, "message": msg, "data": None})
+
+
+def payload_hash(body: dict) -> str:
+    canon = {k: body.get(k) for k in _HASH_FIELDS}
+    canon["checklists"] = [c.get("title") for c in body.get("checklists") or []]
+    canon["followerIds"] = sorted(body.get("followerIds") or [])
+    return hashlib.sha256(json.dumps(canon, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 class FakeHrm:
@@ -37,18 +61,24 @@ class FakeHrm:
         self.tasks: dict[str, dict] = {}
         self.attachments: dict[str, dict] = {}
         self.calls: list[tuple[str, str]] = []   # (method, path) mọi request
+        self.requests: list[dict] = []           # method, path, query, headers, body
         self.writes: list[tuple[str, str, Any]] = []
         self.seq = 0
         self.valid_tokens: set[str] | None = None
         self.refresh_calls = 0
+        self.refresh_bodies: list[dict] = []
+        self.idem_replays = 0
+        self.status_list: list[dict] | None = None   # ghi đè status/get-all (test: không có trạng thái khởi tạo)
         self.faults: list[Callable[[httpx.Request], httpx.Response | None]] = []
         self.drop_after_commit: set[str] = set()   # path -> commit rồi ném timeout
         self.template_version = 3
+        self.template_description = "Mẫu chuẩn"    # sửa mà KHÔNG bump version ⇒ test drift theo nội dung
         self.blobs: dict[str, bytes] = {}
         self.parent_id = "parent-507"
         self.tasks[self.parent_id] = {
-            "id": self.parent_id, "code": parent_code, "name": "Đầu mục", "projectId": "proj-1",
-            "statusId": TODO, "assigneeId": "u-lead", "tags": "", "parentTaskId": None}
+            "id": self.parent_id, "code": parent_code, "title": "Đầu mục", "projectId": "proj-1",
+            "statusId": TODO, "assigneeId": "u-lead", "tags": "", "parentTaskId": None,
+            "completedById": None}
         self.transport = httpx.MockTransport(self.handle)
 
     # ---- helpers -----------------------------------------------------
@@ -67,14 +97,22 @@ class FakeHrm:
         h = req.headers.get("authorization", "")
         if not h.startswith("Bearer tok-"):
             return None
-        return h.removeprefix("Bearer tok-")
+        return h.removeprefix("Bearer tok-").split(".")[0]
 
-    def view(self, t: dict) -> dict:
+    def children(self, tid: str) -> list[dict]:
+        return [t for t in self.tasks.values() if t.get("parentTaskId") == tid]
+
+    def view(self, t: dict, with_subs: bool = True) -> dict:
         st = STATUSES[t["statusId"]]
-        return {**t, "status": st, "isComplete": st["isComplete"]}
+        out = {k: v for k, v in t.items() if not k.startswith("_")}
+        out.setdefault("completedById", None)
+        out["status"] = {"id": st["id"], "isComplete": st["isComplete"], "isOutProcess": st["isOutProcess"]}
+        if with_subs:
+            out["subTasks"] = [self.view(c) for c in self.children(t["id"])]
+        return out
 
-    def complete(self, task_id: str, by: str) -> None:
-        """Mô phỏng người dùng bấm hoàn thành trên UI."""
+    def complete(self, task_id: str, by: str | None) -> None:
+        """Mô phỏng người dùng bấm hoàn thành trên UI (by=None: dữ liệu cũ thiếu completedById)."""
         self.tasks[task_id].update(statusId=COMPLETE, completedById=by)
 
     def tasks_with_tag(self, marker: str) -> list[dict]:
@@ -83,10 +121,20 @@ class FakeHrm:
     def write_count(self, path: str | None = None) -> int:
         return len([w for w in self.writes if path is None or w[0] == path])
 
+    def _matches(self, t: dict, kw: str) -> bool:
+        k = kw.lower()
+        return k in (t.get("code") or "").lower() or k in (t.get("title") or "").lower()
+
+    def _tree_matches(self, t: dict, kw: str) -> bool:
+        return self._matches(t, kw) or any(self._tree_matches(c, kw) for c in self.children(t["id"]))
+
     # ---- handler -----------------------------------------------------
     def handle(self, req: httpx.Request) -> httpx.Response:
         path = req.url.path
         self.calls.append((req.method, path))
+        self.requests.append({"method": req.method, "path": path,
+                              "query": {k: v[0] for k, v in parse_qs(req.url.query.decode()).items()},
+                              "headers": dict(req.headers), "body": req.content})
         for f in self.faults:
             r = f(req)
             if r is not None:
@@ -94,7 +142,10 @@ class FakeHrm:
         if path == "/api/auth/refresh":
             self.refresh_calls += 1
             body = json.loads(req.content or b"{}")
-            u = body.get("refreshToken", "x").removeprefix("rt-")
+            self.refresh_bodies.append(body)
+            if not body.get("identity") or not body.get("refreshToken"):
+                return httpx.Response(400, json={"errors": {"Identity": ["required"]}})
+            u = body["refreshToken"].removeprefix("rt-")
             if self.valid_tokens is not None:
                 self.valid_tokens.add(f"tok-{u}")
             return ok({"token": f"tok-{u}", "refreshToken": f"rt-{u}"})
@@ -110,46 +161,83 @@ class FakeHrm:
                 raise httpx.ReadTimeout("timeout sau commit", request=req)
         return resp
 
+    def _create(self, req: httpx.Request, user: str) -> httpx.Response:
+        body = json.loads(req.content)
+        key = (req.headers.get("idempotency-key") or body.get("clientRequestKey") or "").strip() or None
+        if key and len(key) > 200:
+            return fail("Idempotency-Key tối đa 200 ký tự", 400, 400)
+        if not body.get("title"):
+            return fail("Tiêu đề công việc bắt buộc", 400)
+        if body.get("statusId") not in STATUSES:
+            return fail("StatusId không hợp lệ", 400)
+        h = payload_hash(body)
+        if key:
+            prior = next((t for t in self.tasks.values() if t.get("_key") == key), None)
+            if prior:
+                if prior["_hash"] != h:
+                    return fail("Idempotency-Key đã được dùng với payload khác.", 409, 409)
+                self.idem_replays += 1
+                return ok(self.view(prior))
+        self.seq += 1
+        tid = f"task-{self.seq}"
+        t = {"id": tid, "code": f"DA001-507-{self.seq:02d}", "projectId": "proj-1", "createdById": user,
+             "completedById": None, **{k: v for k, v in body.items() if k != "clientRequestKey"}}
+        if key:
+            t["_key"], t["_hash"] = key, h
+        self.tasks[tid] = t
+        return ok(self.view(t))
+
+    def _paging(self, q: dict[str, str]) -> httpx.Response:
+        page, size = int(q.get("page", 1)), int(q.get("pageSize", 20))
+        parent = q.get("parentTaskId")
+        kw = q.get("keyword")
+        if parent:
+            items = self.children(parent)
+            if kw:
+                items = [t for t in items if self._matches(t, kw)]
+        else:
+            items = [t for t in self.tasks.values() if not self._is_child(t)]
+            if kw:
+                items = [t for t in items if self._tree_matches(t, kw)]
+        total = len(items)
+        pages = total // size + (1 if total % size else 0)
+        chunk = items[(page - 1) * size: page * size]
+        return ok({"currentPage": page, "totalPages": pages, "pageSize": size, "totalCount": total,
+                   "items": [self.view(t) for t in chunk]})
+
+    def _is_child(self, t: dict) -> bool:
+        return bool(t.get("parentTaskId")) and t["parentTaskId"] in self.tasks
+
     def route(self, req: httpx.Request, path: str, user: str) -> httpx.Response:
         m = req.method
+        if path == "/api/auth/me" and m == "GET":
+            return ok({"id": user, "userName": user, "fullName": f"Người dùng {user}", "database": TENANT,
+                       "ssoId": f"sso-{user}", "role": "User", "isRootAdmin": False})
         if path == "/api/task-template/get-all" and m == "GET":
             return ok([{"id": "tpl-1", "name": "Phát triển tính năng", "version": self.template_version}])
         if path.startswith("/api/task-template/get-by-id/") and m == "GET":
-            return ok({"id": "tpl-1", "name": "Phát triển tính năng", "version": self.template_version})
+            return ok({"id": "tpl-1", "name": "Phát triển tính năng", "version": self.template_version,
+                       "description": self.template_description})
         if path == "/api/task-template-apply/preview" and m == "POST":
             return ok(self.preview_items)
+        if path == "/api/task/status/get-all" and m == "GET":
+            return ok(self.status_list if self.status_list is not None else list(STATUSES.values()))
         if path == "/api/task/create" and m == "POST":
-            body = json.loads(req.content)
-            if not body.get("name"):
-                return fail("name required")
-            self.seq += 1
-            tid = f"task-{self.seq}"
-            t = {"id": tid, "code": f"DA001-507-{self.seq:02d}", "statusId": TODO,
-                 "projectId": "proj-1", "createdById": user, **body}
-            self.tasks[tid] = t
-            return ok(self.view(t))
+            return self._create(req, user)
         if path.startswith("/api/task/update-status/") and m == "PATCH":
             tid = path.rsplit("/", 1)[1]
             body = json.loads(req.content)
             if tid not in self.tasks or body["statusId"] not in STATUSES:
-                return fail("not found")
+                return fail("not found", 400)
             self.tasks[tid]["statusId"] = body["statusId"]
             if STATUSES[body["statusId"]]["isComplete"]:
                 self.tasks[tid]["completedById"] = user
-            return ok(self.view(self.tasks[tid]))
+            return ok("Cập nhật trạng thái thành công")
         if path.startswith("/api/task/get-by-id/") and m == "GET":
             t = self.tasks.get(path.rsplit("/", 1)[1])
-            return ok(self.view(t)) if t else fail("not found")
-        if path == "/api/task/get-paging" and m == "POST":
-            body = json.loads(req.content)
-            items = list(self.tasks.values())
-            if body.get("parentTaskId"):
-                items = [t for t in items if t.get("parentTaskId") == body["parentTaskId"]
-                         or t["id"] == body["parentTaskId"]]
-            kw = body.get("keyword")
-            if kw:
-                items = [t for t in items if kw in (t.get("tags") or "").split(",") or kw == t.get("code")]
-            return ok({"items": [self.view(t) for t in items], "total": len(items)})
+            return ok(self.view(t)) if t else fail("not found", 404)
+        if path == "/api/task/get-paging" and m == "GET":
+            return self._paging({k: v[0] for k, v in parse_qs(req.url.query.decode()).items()})
         if path == "/api/attachment/create" and m == "POST":
             text = req.content.decode("utf-8", "replace")
             fields = dict(re.findall(r'name="(\w+)"\r\n\r\n([^\r]*)\r\n', text))
@@ -158,13 +246,15 @@ class FakeHrm:
             aid = f"att-{self.seq}"
             self.attachments[aid] = {"id": aid, "fileName": fn, "entityId": fields["entityId"],
                                      "entityType": int(fields["entityType"]),
-                                     "fileGroup": int(fields["fileGroup"]), "size": len(req.content)}
+                                     "fileGroup": int(fields["fileGroup"]), "size": len(req.content),
+                                     "isDeleted": False}
             self.blobs[aid] = self._file_bytes(req)
             return ok(self.attachments[aid])
         if path == "/api/attachment/get-by-entity" and m == "GET":
             q = parse_qs(req.url.query.decode())
-            eid = q["entityId"][0]
-            return ok([a for a in self.attachments.values() if a["entityId"] == eid])
+            eid, et, fg = q["entityId"][0], int(q["entityType"][0]), int(q["fileGroup"][0])
+            return ok([a for a in self.attachments.values() if a["entityId"] == eid and a["entityType"] == et
+                       and a["fileGroup"] == fg and not a.get("isDeleted")])
         if path.startswith("/api/attachment/delete/") and m == "DELETE":
             self.attachments.pop(path.rsplit("/", 1)[1], None)
             return ok(True)
@@ -172,12 +262,17 @@ class FakeHrm:
 
 
 def preview_fixture() -> list[dict]:
-    """Quy trình 2 cổng, 2 nhân viên: u-dev (agent/người dùng), u-ba (người khác), u-lead (duyệt)."""
-    def it(tid, parent, did, name, assignee, order, day):
-        return {"tempId": tid, "parentTempId": parent, "templateDetailId": did, "name": name,
-                "assigneeId": assignee, "reporterId": "u-lead", "sortOrder": order,
+    """Quy trình 2 cổng, 2 nhân viên: u-dev (agent/người dùng), u-ba (người khác), u-lead (duyệt).
+    Khóa theo ``TaskApplyItem`` của HRM (tests/contracts/preview_item.json)."""
+    def it(tid, parent, did, title, assignee, order, day):
+        return {"tempId": tid, "parentTempId": parent, "templateDetailId": did, "title": title,
+                "description": f"Mô tả {did}", "priority": 1, "taskType": 1, "radius": 0,
                 "startDate": f"2026-12-{day:02d}T08:00:00", "dueDate": f"2026-12-{day+1:02d}T17:00:00",
-                "tags": "", "priority": 1}
+                "estimatedHours": 4.5, "sortOrder": order, "tags": "", "assigneeId": assignee,
+                "assigneeName": f"Tên {assignee}", "reporterId": "u-lead", "reporterName": "Tên u-lead",
+                "statusId": TODO, "positionIds": ["pos-1"] if did == "d1" else [],
+                "followerIds": ["u-ba"] if did == "d1" else [],
+                "checklistTitles": ["Kiểm tra A", "Kiểm tra B"] if did == "d1" else None}
     return [
         it("t1", None, "d1", "Việc 1: Phân tích", "u-dev", 1, 1),
         it("t1a", "t1", "d1a", "Soạn đặc tả", "u-dev", 1, 1),

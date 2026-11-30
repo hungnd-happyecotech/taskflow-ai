@@ -1,0 +1,14 @@
+{
+  "_source": "hrm api/WebApi/Controllers/TaskController.cs:55-60 (GET get-paging, [FromQuery] TaskFilter); api/Application/Common/Filter.cs:3-13 (Keyword/Page/PageSize); api/Application/TaskServices/Dtos/TaskModel.cs:24,103 (TaskFilter.ParentTaskId); api/Application/Common/Generics.cs:7-21 (PagedResult)",
+  "_query_keys": ["keyword", "page", "pageSize", "parentTaskId"],
+  "isSuccess": true,
+  "errorCode": 0,
+  "message": null,
+  "data": {
+    "currentPage": 1,
+    "totalPages": 1,
+    "pageSize": 20,
+    "totalCount": 1,
+    "items": []
+  }
+}

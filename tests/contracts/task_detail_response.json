@@ -1,0 +1,20 @@
+{
+  "_source": "hrm api/Application/Common/Response.cs:3-56 (envelope); api/Application/TaskServices/Dtos/TaskModel.cs:158-168 (TaskStatusFlags), :256 (AssigneeId), :361-375 (CompletedById/Status/ClientRequestKey), :413 (SubTasks); TaskService.cs:1833-1845 (get-by-id)",
+  "_data_keys_required": ["id", "code", "title", "projectId", "parentTaskId", "assigneeId", "statusId", "completedById", "status", "subTasks"],
+  "_status_keys": ["id", "isComplete", "isOutProcess"],
+  "isSuccess": true,
+  "errorCode": 0,
+  "message": null,
+  "data": {
+    "id": "00000000-0000-0000-0000-000000000010",
+    "code": "DA001-507-01",
+    "title": "Việc 1: Phân tích",
+    "projectId": "00000000-0000-0000-0000-000000000001",
+    "parentTaskId": "00000000-0000-0000-0000-000000000002",
+    "assigneeId": "00000000-0000-0000-0000-000000000003",
+    "statusId": "00000000-0000-0000-0000-000000000005",
+    "completedById": null,
+    "status": {"id": "00000000-0000-0000-0000-000000000005", "isComplete": false, "isOutProcess": false},
+    "subTasks": []
+  }
+}

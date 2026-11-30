@@ -16,8 +16,7 @@ class Crash(BaseException):
 
 
 def client_for(fake, user):
-    return HrmClient("https://hrm.test", f"tok-{user}", transport=fake.transport, sleep=lambda s: None,
-                     user_id=user)
+    return HrmClient("https://hrm.test", f"tok-{user}", transport=fake.transport, sleep=lambda s: None)
 
 
 def planner_for(fake, db, user="u-dev", **kw):
@@ -67,7 +66,7 @@ def test_preview_builds_deterministic_plan_without_writes(fake, db):
 
 
 def test_preview_flags_missing_parent_gate_and_assignee(db):
-    items = [i for i in preview_fixture() if "Cổng" not in i["name"]]
+    items = [i for i in preview_fixture() if "Cổng" not in i["title"]]
     items[0]["assigneeId"] = None
     f = FakeHrm(items)
     plan = planner_for(f, db).preview("DA999-1", "tpl-1", "2026-12-01")
@@ -76,7 +75,7 @@ def test_preview_flags_missing_parent_gate_and_assignee(db):
 
 
 def test_start_refuses_plan_with_errors(db):
-    f = FakeHrm([i for i in preview_fixture() if "Cổng" not in i["name"]])
+    f = FakeHrm([i for i in preview_fixture() if "Cổng" not in i["title"]])
     p = planner_for(f, db)
     plan = p.preview(WORK, "tpl-1", "2026-12-01")
     with pytest.raises(PlannerError, match="NO_GATE"):
@@ -244,8 +243,8 @@ class CrashAfterCommit(DirectTaskCreator):
         super().__init__(client)
         self.crash_on = crash_on_step
 
-    def create(self, payload):
-        out = super().create(payload)
+    def create(self, payload, idempotency_key):
+        out = super().create(payload, idempotency_key)
         if payload["tags"].endswith(f":{self.crash_on}"):
             raise Crash()
         return out
@@ -379,8 +378,8 @@ def test_audit_log_is_append_only_and_records_hrm_writes(fake, db):
 def test_hrm_error_response_recorded_not_crash(fake, db):
     p = planner_for(fake, db)
     plan = p.preview(WORK, "tpl-1", "2026-12-01")
-    fake.preview_items[0]["name"] = ""            # HRM sẽ trả 200 + isSuccess:false
+    fake.preview_items[0]["title"] = ""           # HRM sẽ trả lỗi: tiêu đề bắt buộc
     plan = p.preview(WORK, "tpl-1", "2026-12-01")
     run = p.start(plan.plan_id, plan.plan_hash, request_id="r")
-    assert run.last_error and "name required" in run.last_error
+    assert run.last_error and "Tiêu đề công việc bắt buộc" in run.last_error
     assert run.state == "PLANNED"
