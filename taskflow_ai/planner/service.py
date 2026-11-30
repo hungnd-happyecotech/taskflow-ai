@@ -157,6 +157,10 @@ class Planner:
 
     @classmethod
     def _fingerprint(cls, tpl: dict) -> str:
+        # hrm (7e583b2) trả contentRevision = SHA-256 nội dung mẫu, không phụ thuộc người gọi ⇒ ưu tiên dùng nó.
+        rev = tpl.get("contentRevision")
+        if isinstance(rev, str) and len(rev) >= 16:
+            return rev.lower()
         return hashlib.sha256(json.dumps(cls._stable(tpl), sort_keys=True, ensure_ascii=False,
                                          default=str).encode()).hexdigest()
 
