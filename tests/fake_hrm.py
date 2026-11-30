@@ -65,7 +65,7 @@ class FakeHrm:
         self.tasks[task_id].update(statusId=COMPLETE, completedById=by)
 
     def tasks_with_tag(self, marker: str) -> list[dict]:
-        return [t for t in self.tasks.values() if marker in (t.get("tags") or "")]
+        return [t for t in self.tasks.values() if marker in (t.get("tags") or "").split(",")]
 
     def write_count(self, path: str | None = None) -> int:
         return len([w for w in self.writes if path is None or w[0] == path])
@@ -135,7 +135,7 @@ class FakeHrm:
                          or t["id"] == body["parentTaskId"]]
             kw = body.get("keyword")
             if kw:
-                items = [t for t in items if kw in (t.get("tags") or "") or kw in t.get("code", "")]
+                items = [t for t in items if kw in (t.get("tags") or "").split(",") or kw == t.get("code")]
             return ok({"items": [self.view(t) for t in items], "total": len(items)})
         if path == "/api/attachment/create" and m == "POST":
             text = req.content.decode("utf-8", "replace")
