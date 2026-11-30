@@ -35,6 +35,7 @@ class PlanStep(BaseModel):
     description: str | None = None
     task_type: int | None = None
     estimated_hours: float | None = None
+    radius: float | None = None          # bán kính (CheckInOut); H TaskApplyItem.Radius → TaskModel.Radius (C08)
     position_ids: list[str] = Field(default_factory=list)
     follower_ids: list[str] = Field(default_factory=list)
     checklist_titles: list[str] = Field(default_factory=list)
@@ -81,6 +82,10 @@ class StepState(BaseModel):
     content_hash: str | None = None
     published_hash: str | None = None
     attachment_id: str | None = None
+    # Đường phục hồi CREATING (C04/C09/N02): khóa + payload đã lưu được replay NGUYÊN VĂN để HRM kiểm hash.
+    create_key: str | None = None
+    create_payload: dict | None = None
+    tainted: bool = False                # cổng được tạo ra đã ở trạng thái hoàn thành ⇒ không tin là đã duyệt (N01)
 
 
 class Run(BaseModel):

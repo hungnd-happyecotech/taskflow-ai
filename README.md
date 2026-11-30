@@ -23,6 +23,7 @@ uv run python -m taskflow_ai.server --help
 | `HRM_TOKEN` | có | Token của **chính bạn** (xem "Cấp token DEV") |
 | `HRM_REFRESH_TOKEN` | không | Cho phép tự làm mới token hết hạn (cần thêm `HRM_IDENTITY`) |
 | `HRM_IDENTITY` | khi dùng refresh | Định danh đăng nhập; HRM `POST /api/auth/refresh` yêu cầu `{identity, refreshToken}` |
+| `HRM_ACTOR_ID` | không | GUID người dùng; CHỈ dùng khi `GET /auth/me` trả 403 (token ủy quyền) và phải khớp claim (`sub`/`nameid`/…) trong chính token, nếu không bị từ chối (N05) |
 | `ALLOW_TEXT_CONFIRMATION` | không | Mặc định `false`. `true` = cho duyệt cổng bằng câu chữ khi client không có elicitation (xem "Rủi ro đã biết") |
 | `HRM_COMPLETE_STATUS_ID` | để duyệt cổng | Id trạng thái `IsComplete` dùng đặt việc "Cổng" hoàn thành |
 | `TASKFLOW_AI_DB` | không | Đường dẫn SQLite trạng thái + audit (mặc định `~/.taskflow-ai/state.db`) |
@@ -108,13 +109,28 @@ plan_preview (không ghi HRM)
   Việc cổng hoàn thành mà thiếu `completedById` (dữ liệu cũ) vẫn `WAIT_GATE_n` kèm cảnh báo rõ ở `last_error`.
 - **Mẫu đổi giữa chừng** (so cả `version` lẫn hash nội dung mẫu — sửa mẫu chưa khóa không tự tăng version):
   `plan_start` từ chối nếu mẫu đã đổi từ lúc preview; `plan_resume` dừng ở `BLOCKED_TEMPLATE_CHANGED` (không tạo việc
-  mới) tới khi người dùng xem mẫu và gọi lại với `accept_template_version=<version hiện tại>`. Khi chấp nhận, planner
-  dựng lại snapshot: giữ nguyên việc/giai đoạn đã tạo, lấy bản mới cho phần chưa tạo, và từ chối nếu người nhận không còn hợp lệ.
+  mới) tới khi người dùng xem mẫu và gọi lại với `accept_template_version=<version hiện tại>` (mẫu không có version thì
+  `accept_template_fingerprint=<12 ký tự đầu hash nội dung>` hiển thị trong `wait_reason`). Version lấy từ list endpoint
+  khi detail thiếu; hash chỉ băm trường ổn định của mẫu (bỏ `canManage`… phụ thuộc người gọi nên đổi người duyệt không
+  tạo drift giả). Khi chấp nhận, planner dựng lại snapshot: giữ nguyên việc/giai đoạn/cổng đã tạo, lấy bản mới cho phần
+  chưa tạo, từ chối số cổng trùng (trước mọi ghi HRM) và từ chối nếu người nhận không còn hợp lệ.
+- **Trạng thái khi tạo**: chỉ nhận `statusId` KHỞI TẠO hợp lệ (`status/get-all`: `isComplete=false`, `isOutProcess=false`);
+  status kết thúc/không hợp lệ ở preview (kể cả việc Cổng) bị thay bằng trạng thái khởi tạo (issue `STATUS_REPLACED`),
+  không có trạng thái khởi tạo ⇒ `NO_STATUS`. Cổng mà HRM trả về đã hoàn thành ngay lúc tạo không được tính là đã duyệt.
+- **Phục hồi bước `CREATING`**: payload + `Idempotency-Key` được lưu bền trước khi gọi HRM; resume replay NGUYÊN VĂN để
+  HRM kiểm hash (không nhận task theo tag). 409 ⇒ bước ở `CREATING` + event `create_conflict`, resume sau không nhận task xung đột.
+- **Tra theo mã**: HRM chỉ lọc keyword lên task gốc nên mã con/cháu được tìm bằng get-by-id từ tổ tiên (đệ quy `subTasks`);
+  chạm `MAX_PAGES=500` mà HRM còn trang ⇒ lỗi rõ ràng, không kết luận "không tìm thấy".
+- **Refresh token**: sau refresh luôn gọi lại `/auth/me` và so (actor, tenant) với phiên đã gắn TRƯỚC khi phát lại lệnh
+  ghi; khác ⇒ dừng (`HrmAuthError`).
 - Mọi `POST /api/task/create` gửi header `Idempotency-Key = taskflow-ai:<tenant>:<mã đầu mục>:<step_id>` (tenant từ
   `/auth/me`). Mất phản hồi sau khi ghi ⇒ planner gửi lại cùng khóa+payload: HRM trả task cũ (200), khác payload ⇒ 409
   (planner báo xung đột, không tạo thêm). Marker `planner:<mã>:<step>` vẫn nằm trong Tags chỉ để truy vết, không dùng
   để tìm. File biên bản tên có hash nội dung nên upload lại sau timeout/crash không tạo trùng; bản cũ do planner tạo
-  bị xoá sau khi bản mới chắc chắn tồn tại. Tên file chỉ gồm `[A-Za-z0-9._-]`.
+  bị xoá sau khi bản mới chắc chắn tồn tại. Tên file chỉ gồm `[A-Za-z0-9._-]`, tối đa 150 ký tự: chỉ cắt phần mã+slug,
+  đuôi `-v<rev>-<hash8>.docx` luôn giữ nguyên. Lỗi/audit che bí mật cả dạng JSON có ngoặc kép, header phản chiếu
+  (`Authorization: Basic …`, `Cookie`, `X-Api-Key`). `radius` và mọi trường preview có trong DTO tạo đều được chuyển sang
+  `task/create`; checklist 0-based theo thứ tự mảng (như HRM).
 - Hợp đồng HRM: `tests/contracts/*.json` là JSON mẫu sát DTO hrm (ghi nguồn file:dòng); `tests/fake_hrm.py` phải khớp
   mẫu và test so khớp. Task dùng `title` + `statusId` hợp lệ (từ preview, hoặc trạng thái khởi tạo của `status/get-all`);
   preview/get-paging là GET + `page`/`pageSize`, duyệt đủ `totalPages`.

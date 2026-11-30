@@ -13,8 +13,11 @@ Token không bao giờ vào log / thông báo lỗi.
 """
 from __future__ import annotations
 
+import base64
+import json
 import logging
 import time
+import uuid
 from typing import Any, Callable
 
 import httpx
@@ -50,7 +53,7 @@ class WriteBlocked(HrmError):
 
 class HrmClient:
     def __init__(self, base_url: str, token: str, *, refresh_token: str | None = None,
-                 identity: str | None = None,
+                 identity: str | None = None, actor_id: str | None = None,
                  transport: httpx.BaseTransport | None = None, max_retries: int = 3,
                  timeout: float = 30.0, sleep: Callable[[float], None] = time.sleep):
         self._token = token
@@ -60,16 +63,62 @@ class HrmClient:
         self._sleep = sleep
         self._http = httpx.Client(base_url=base_url.rstrip("/"), transport=transport, timeout=timeout)
         self._me: dict | None = None
+        self._actor_id = actor_id
+        self._bound: tuple[str, str] | None = None     # (actor, tenant) đã gắn; sau refresh phải khớp (N06)
 
     # ---- danh tính (C13) ----------------------------------------------
     def me(self) -> dict:
-        """``GET /api/auth/me``: GUID người dùng HRM + tenant (``database``). Cache theo token hiện tại."""
+        """``GET /api/auth/me``: GUID người dùng HRM + tenant (``database``). Cache theo token hiện tại.
+        Lần đầu gắn (actor, tenant); lần tra lại sau refresh phải trùng, nếu khác ⇒ ``HrmAuthError`` (N06)."""
         if self._me is None:
-            data = self._request("GET", "/api/auth/me")
+            try:
+                data = self._request("GET", "/api/auth/me")
+            except HrmApiError as e:
+                if e.status != 403:
+                    raise
+                data = self._delegated_me()               # N05: token ủy quyền bị filter chặn /auth/me
             if not isinstance(data, dict) or not data.get("id"):
                 raise HrmAuthError("HRM /auth/me không trả danh tính người dùng; cần đăng nhập lại")
+            ident = (str(data["id"]).lower(), str(data.get("database") or "default"))
+            if self._bound is not None and ident != self._bound:
+                raise HrmAuthError("Sau khi refresh, token thuộc actor/tenant KHÁC với actor đã gắn của phiên này; "
+                                   "dừng, không phát lại lệnh ghi. Kiểm tra HRM_TOKEN/HRM_REFRESH_TOKEN cùng một người dùng")
+            self._bound = ident
             self._me = data
         return self._me
+
+    _ACTOR_CLAIMS = ("sub", "nameid", "uid", "userId", "user_id", "id",
+                     "http://schemas.xmlsoap.org/ws/2005/05/identity/claims/nameidentifier")
+    _TENANT_CLAIMS = ("database", "tenant", "tenantId", "db")
+
+    def _token_claims(self) -> dict:
+        parts = self._token.split(".")
+        if len(parts) != 3:
+            return {}
+        try:
+            raw = base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4))
+            data = json.loads(raw)
+        except (ValueError, UnicodeDecodeError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _delegated_me(self) -> dict:
+        """GET /auth/me trả 403 (HRM DelegationGuardFilter chặn token ủy quyền). Chỉ dùng actor cấu hình
+        ``HRM_ACTOR_ID`` khi nó là GUID VÀ khớp claim người dùng trong chính token; ngược lại báo lỗi hướng dẫn."""
+        hint = ("HRM /auth/me trả 403: token có vẻ là token ủy quyền (delegated) nên không đọc được danh tính. "
+                "Dùng token HRM thường, hoặc đặt HRM_ACTOR_ID=<GUID người dùng> khớp claim của token")
+        if not self._actor_id:
+            raise HrmAuthError(hint)
+        try:
+            actor = str(uuid.UUID(self._actor_id))
+        except ValueError:
+            raise HrmAuthError(f"HRM_ACTOR_ID không phải GUID hợp lệ. {hint}") from None
+        claims = self._token_claims()
+        claimed = next((str(claims[k]) for k in self._ACTOR_CLAIMS if claims.get(k)), None)
+        if not claimed or claimed.lower() != actor:
+            raise HrmAuthError(f"HRM_ACTOR_ID không khớp/không kiểm chứng được bằng claim của token. {hint}")
+        tenant = next((str(claims[k]) for k in self._TENANT_CLAIMS if claims.get(k)), "default")
+        return {"id": actor, "database": tenant}
 
     @property
     def current_user_id(self) -> str:
@@ -100,6 +149,8 @@ class HrmClient:
             if st == 401:
                 if self._refresh and self._identity and not refreshed:
                     self._do_refresh()
+                    if path != "/api/auth/me":            # N06: kiểm lại actor+tenant TRƯỚC khi phát lại request
+                        self.me()
                     return self._request(method, path, write=write, refreshed=True, headers=headers, **kw)
                 raise HrmAuthError("Token HRM hết hạn hoặc không hợp lệ; cần đăng nhập lại")
             if st == 429 and attempt < self._max:
@@ -191,7 +242,8 @@ class HrmClient:
 
     def task_iter_paging(self, *, parent_task_id: str | None = None, keyword: str | None = None,
                          page_size: int = 100):
-        """Duyệt ĐỦ mọi trang theo ``totalPages``."""
+        """Duyệt ĐỦ mọi trang theo ``totalPages``. Chạm trần ``MAX_PAGES`` mà HRM còn trang ⇒ LỖI rõ ràng (C02),
+        không lặng lẽ kết luận "không tìm thấy"."""
         page = 1
         while page <= MAX_PAGES:
             data = self.task_get_paging(parent_task_id=parent_task_id, keyword=keyword, page=page, page_size=page_size)
@@ -199,22 +251,45 @@ class HrmClient:
             if page >= int(data.get("totalPages") or 0):
                 return
             page += 1
+        raise HrmApiError(f"get-paging: vượt MAX_PAGES={MAX_PAGES} trang mà HRM vẫn còn trang; kết quả không đầy đủ, "
+                          f"từ chối kết luận (thu hẹp keyword hoặc tăng page_size)")
+
+    @staticmethod
+    def _walk_code(items, code: str):
+        for t in items or []:
+            if t.get("code") == code:
+                return t
+            hit = HrmClient._walk_code(t.get("subTasks"), code)
+            if hit:
+                return hit
+        return None
+
+    def _descend_to_code(self, node_id: str, code: str) -> dict | None:
+        """Đi xuống từ task cha bằng get-by-id (``subTasks``), đệ quy theo tiền tố mã (mã con = mã cha + 2 ký tự)."""
+        node = self.task_get_by_id(node_id) or {}
+        hit = self._walk_code(node.get("subTasks"), code)
+        if hit:
+            return self.task_get_by_id(hit["id"])
+        for child in node.get("subTasks") or []:
+            c = child.get("code") or ""
+            if c and code.startswith(c) and len(code) > len(c):
+                return self._descend_to_code(child["id"], code)
+        return None
 
     def task_find_by_code(self, code: str, page_size: int = 100) -> dict | None:
-        """Tra chính xác theo mã: duyệt mọi trang của keyword=code, khớp ``code`` ở task gốc hoặc trong ``subTasks``
-        (đầu mục có thể nằm dưới task khác), rồi ``get-by-id`` để lấy bản ghi đầy đủ."""
-        def walk(items):
-            for t in items or []:
-                if t.get("code") == code:
-                    return t
-                hit = walk(t.get("subTasks"))
-                if hit:
-                    return hit
-            return None
+        """Tra chính xác theo mã. HRM lọc keyword lên task GỐC rồi lọc lại con (TaskService.cs:151-164,259-268,
+        434-450) nên mã con/cháu KHÔNG tìm được bằng keyword=mã đó. Cách làm: (1) keyword=code, khớp ở task gốc hoặc
+        ``subTasks``; (2) nếu chưa thấy, lần lượt thử tổ tiên (bỏ 2 ký tự cuối mỗi lần) làm task gốc rồi đọc
+        ``subTasks`` bằng get-by-id (đệ quy). Kết quả luôn là ``get-by-id`` đầy đủ."""
         for item in self.task_iter_paging(keyword=code, page_size=page_size):
-            hit = walk([item])
+            hit = self._walk_code([item], code)
             if hit:
                 return self.task_get_by_id(hit["id"])
+        for cut in range(len(code) - 2, 2, -2):
+            prefix = code[:cut]
+            for root in self.task_iter_paging(keyword=prefix, page_size=page_size):
+                if root.get("code") == prefix:
+                    return self._descend_to_code(root["id"], code)
         return None
 
     def task_children(self, task_id: str) -> list[dict]:

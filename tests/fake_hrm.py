@@ -41,7 +41,7 @@ _HASH_FIELDS = ("title", "description", "projectId", "parentTaskId", "assigneeId
 
 
 def ok(data: Any = None, status: int = 200) -> httpx.Response:
-    return httpx.Response(status, json={"isSuccess": True, "errorCode": 0, "message": None, "data": data})
+    return httpx.Response(status, json={"isSuccess": True, "errorCode": 0, "message": "Success", "data": data})
 
 
 def fail(msg: str, status: int = 200, code: int = 0) -> httpx.Response:
@@ -74,6 +74,10 @@ class FakeHrm:
         self.template_version = 3
         self.template_description = "Mẫu chuẩn"    # sửa mà KHÔNG bump version ⇒ test drift theo nội dung
         self.blobs: dict[str, bytes] = {}
+        self.statuses: dict[str, dict] = dict(STATUSES)   # ghi đè được (test GUID thật)
+        self.detail_has_version = True              # H detail thiếu version; list endpoint mới có (N04)
+        self.null_status: set[str] = set()        # task id -> detail trả status=null (H có thể trả null)
+        self.max_page_total: int | None = None      # test C02: ép totalPages giả
         self.parent_id = "parent-507"
         self.tasks[self.parent_id] = {
             "id": self.parent_id, "code": parent_code, "title": "Đầu mục", "projectId": "proj-1",
@@ -102,13 +106,20 @@ class FakeHrm:
     def children(self, tid: str) -> list[dict]:
         return [t for t in self.tasks.values() if t.get("parentTaskId") == tid]
 
-    def view(self, t: dict, with_subs: bool = True) -> dict:
-        st = STATUSES[t["statusId"]]
+    def view(self, t: dict, with_subs: bool = True, kw: str | None = None) -> dict:
+        """H TaskModel: status có name/isComplete/isOutProcess (hoặc null), completedDate. ``kw`` mô phỏng H
+        TaskService.cs:259-268: task con phải TỰ khớp keyword, con không khớp bị loại cùng nhánh."""
+        st = self.statuses[t["statusId"]]
         out = {k: v for k, v in t.items() if not k.startswith("_")}
         out.setdefault("completedById", None)
-        out["status"] = {"id": st["id"], "isComplete": st["isComplete"], "isOutProcess": st["isOutProcess"]}
+        out.setdefault("completedDate", "2026-12-01T09:00:00" if st["isComplete"] else None)
+        out["status"] = None if t["id"] in self.null_status else {
+            "id": st["id"], "name": st["name"], "isComplete": st["isComplete"], "isOutProcess": st["isOutProcess"]}
         if with_subs:
-            out["subTasks"] = [self.view(c) for c in self.children(t["id"])]
+            kids = self.children(t["id"])
+            if kw:
+                kids = [c for c in kids if self._matches(c, kw)]
+            out["subTasks"] = [self.view(c, kw=kw) for c in kids]
         return out
 
     def complete(self, task_id: str, by: str | None) -> None:
@@ -124,9 +135,6 @@ class FakeHrm:
     def _matches(self, t: dict, kw: str) -> bool:
         k = kw.lower()
         return k in (t.get("code") or "").lower() or k in (t.get("title") or "").lower()
-
-    def _tree_matches(self, t: dict, kw: str) -> bool:
-        return self._matches(t, kw) or any(self._tree_matches(c, kw) for c in self.children(t["id"]))
 
     # ---- handler -----------------------------------------------------
     def handle(self, req: httpx.Request) -> httpx.Response:
@@ -168,7 +176,7 @@ class FakeHrm:
             return fail("Idempotency-Key tối đa 200 ký tự", 400, 400)
         if not body.get("title"):
             return fail("Tiêu đề công việc bắt buộc", 400)
-        if body.get("statusId") not in STATUSES:
+        if body.get("statusId") not in self.statuses:
             return fail("StatusId không hợp lệ", 400)
         h = payload_hash(body)
         if key:
@@ -180,8 +188,15 @@ class FakeHrm:
                 return ok(self.view(prior))
         self.seq += 1
         tid = f"task-{self.seq}"
-        t = {"id": tid, "code": f"DA001-507-{self.seq:02d}", "projectId": "proj-1", "createdById": user,
+        parent = self.tasks.get(body.get("parentTaskId") or "")
+        # H BuildSubTaskTree: mã con = mã cha + 2 chữ số
+        code = f"{parent['code']}{len(self.children(parent['id'])) + 1:02d}" if parent else f"DA001-507-{self.seq:02d}"
+        t = {"id": tid, "code": code, "projectId": "proj-1", "createdById": user,
              "completedById": None, **{k: v for k, v in body.items() if k != "clientRequestKey"}}
+        if self.statuses[t["statusId"]]["isComplete"]:  # H TaskService.cs:958-971: đóng dấu actor khi tạo ở status complete
+            t["completedById"] = user
+        if "checklists" in t:                          # H TaskService.cs:1105-1119: tự đánh thứ tự 0-based theo mảng
+            t["checklists"] = [{**c, "sortOrder": i} for i, c in enumerate(t["checklists"])]
         if key:
             t["_key"], t["_hash"] = key, h
         self.tasks[tid] = t
@@ -197,13 +212,15 @@ class FakeHrm:
                 items = [t for t in items if self._matches(t, kw)]
         else:
             items = [t for t in self.tasks.values() if not self._is_child(t)]
-            if kw:
-                items = [t for t in items if self._tree_matches(t, kw)]
+            if kw:                                      # H: keyword lên task GỐC; cây con lọc lại theo keyword
+                items = [t for t in items if self._matches(t, kw)]
         total = len(items)
         pages = total // size + (1 if total % size else 0)
+        if self.max_page_total is not None:
+            pages = self.max_page_total
         chunk = items[(page - 1) * size: page * size]
         return ok({"currentPage": page, "totalPages": pages, "pageSize": size, "totalCount": total,
-                   "items": [self.view(t) for t in chunk]})
+                   "items": [self.view(t, kw=kw) for t in chunk]})
 
     def _is_child(self, t: dict) -> bool:
         return bool(t.get("parentTaskId")) and t["parentTaskId"] in self.tasks
@@ -216,21 +233,24 @@ class FakeHrm:
         if path == "/api/task-template/get-all" and m == "GET":
             return ok([{"id": "tpl-1", "name": "Phát triển tính năng", "version": self.template_version}])
         if path.startswith("/api/task-template/get-by-id/") and m == "GET":
-            return ok({"id": "tpl-1", "name": "Phát triển tính năng", "version": self.template_version,
-                       "description": self.template_description})
+            d = {"id": "tpl-1", "name": "Phát triển tính năng", "description": self.template_description,
+                 "canManage": user == "u-lead"}           # H TaskTemplateService.cs:124-152: phụ thuộc người gọi
+            if self.detail_has_version:
+                d["version"] = self.template_version
+            return ok(d)
         if path == "/api/task-template-apply/preview" and m == "POST":
             return ok(self.preview_items)
         if path == "/api/task/status/get-all" and m == "GET":
-            return ok(self.status_list if self.status_list is not None else list(STATUSES.values()))
+            return ok(self.status_list if self.status_list is not None else list(self.statuses.values()))
         if path == "/api/task/create" and m == "POST":
             return self._create(req, user)
         if path.startswith("/api/task/update-status/") and m == "PATCH":
             tid = path.rsplit("/", 1)[1]
             body = json.loads(req.content)
-            if tid not in self.tasks or body["statusId"] not in STATUSES:
+            if tid not in self.tasks or body["statusId"] not in self.statuses:
                 return fail("not found", 400)
             self.tasks[tid]["statusId"] = body["statusId"]
-            if STATUSES[body["statusId"]]["isComplete"]:
+            if self.statuses[body["statusId"]]["isComplete"]:
                 self.tasks[tid]["completedById"] = user
             return ok("Cập nhật trạng thái thành công")
         if path.startswith("/api/task/get-by-id/") and m == "GET":

@@ -3,12 +3,13 @@
   "_query_keys": ["keyword", "page", "pageSize", "parentTaskId"],
   "isSuccess": true,
   "errorCode": 0,
-  "message": null,
+  "message": "Success",
+  "_keyword_rule": "H TaskService.cs:151-164,259-268,434-450: keyword lọc task GỐC (ParentTaskId==null); task con chỉ lấy khi cha đã được chọn VÀ tự khớp keyword; cây dựng theo mã (mã con = mã cha + 2 ký tự). Mã con KHÔNG tìm được bằng keyword=mã con khi cha không khớp.",
   "data": {
     "currentPage": 1,
     "totalPages": 1,
     "pageSize": 20,
     "totalCount": 1,
-    "items": []
+    "items": [{"id": "00000000-0000-0000-0000-000000000002", "code": "DA001-507", "title": "Đầu mục", "subTasks": []}]
   }
 }

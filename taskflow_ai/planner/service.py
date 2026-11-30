@@ -48,25 +48,16 @@ class PlannerError(Exception):
 class TaskCreator(Protocol):
     """Điểm thay thế: S1 có thể quyết dùng apply theo giai đoạn thay cho POST /task/create."""
     def create(self, payload: dict, idempotency_key: str) -> dict: ...
-    def find_existing(self, marker: str, parent_task_id: str | None) -> dict | None: ...
 
 
 class DirectTaskCreator:
+    """Đối soát CHỈ bằng cách replay POST với cùng Idempotency-Key + payload đã lưu (HRM kiểm hash);
+    KHÔNG nhận task theo tag/marker."""
     def __init__(self, client: HrmClient):
         self.client = client
 
     def create(self, payload: dict, idempotency_key: str) -> dict:
         return self.client.task_create(payload, idempotency_key)
-
-    def find_existing(self, marker: str, parent_task_id: str | None) -> dict | None:
-        """Chỉ ĐỌC chính xác ``subTasks`` của task cha (get-by-id); không tìm marker qua keyword/tags paging.
-        Đối soát ghi thật dùng Idempotency-Key (gửi lại cùng khóa)."""
-        if not parent_task_id or str(parent_task_id).startswith("dry:"):
-            return None
-        for t in self.client.task_children(parent_task_id):
-            if marker in [x.strip() for x in (t.get("tags") or "").split(",")]:
-                return t
-        return None
 
 
 def idempotency_key(tenant: str, work_code: str, step_id: str) -> str:
@@ -83,6 +74,8 @@ def _slug(s: str) -> str:
     return re.sub(r"[^a-zA-Z0-9]+", "-", s).strip("-").lower()[:40] or "noi-dung"
 
 
+MAX_FILENAME = 150
+_TAIL_RESERVE = len("-v999999-xxxxxxxx.docx")
 DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 _VERSIONED = re.compile(r"^(?P<prefix>.*)-v\d+-[0-9a-f]{8}\.docx$")
 
@@ -92,8 +85,11 @@ def render_docx_file(work_code: str, task_code: str | None, ps: PlanStep, st: St
     """Renderer mặc định: ``<mã việc>-<slug>-v<rev>-<hash8>.docx``. Tên chứa hash nội dung nên
     cùng tên = cùng nội dung (dùng để bỏ qua upload trùng / đối soát sau timeout)."""
     meta = meta or {}
-    fname = safe_filename(f"{task_code or ps.step_id}-{_slug(ps.name)}-v{st.content_rev}-"
-                          f"{(st.content_hash or '0' * 8)[:8]}.docx")
+    # R10: chỉ cắt phần đầu (mã + slug); đuôi ``-v<rev>-<hash8>.docx`` luôn nguyên vẹn. Dành sẵn chỗ cho rev tới
+    # 6 chữ số để tiền tố ổn định giữa các bản ⇒ regex nhận bản cũ vẫn khớp.
+    tail = f"-v{st.content_rev}-{(st.content_hash or '0' * 8)[:8]}.docx"
+    base = safe_filename(f"{task_code or ps.step_id}-{_slug(ps.name)}", max_len=MAX_FILENAME - _TAIL_RESERVE)
+    fname = f"{base}{tail}"
     data = render_docx(DocMeta(work_code=work_code, task_code=task_code, step_name=ps.name,
                                assignee=meta.get("assignee", ps.assignee_id), date=meta.get("date"),
                                gate_status=meta.get("gate_status", "")), st.content)
@@ -147,25 +143,61 @@ class Planner:
         self.store.save_plan(plan)
         return plan
 
-    @staticmethod
-    def _fingerprint(tpl: dict) -> str:
-        return hashlib.sha256(json.dumps(tpl, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+    # Trường phụ thuộc NGƯỜI GỌI (H TaskTemplateService.cs:124-152,430-447): không thuộc nội dung mẫu ⇒ không băm (N04)
+    _CALLER_DEPENDENT = frozenset({"canManage", "canEdit", "canDelete", "canView", "canApply", "canUse", "isOwner",
+                                   "isMine", "isFavorite", "isFavourite", "permissions"})
 
-    def _initial_status_id(self) -> str | None:
+    @classmethod
+    def _stable(cls, v: Any) -> Any:
+        if isinstance(v, dict):
+            return {k: cls._stable(x) for k, x in v.items() if k not in cls._CALLER_DEPENDENT}
+        if isinstance(v, list):
+            return [cls._stable(x) for x in v]
+        return v
+
+    @classmethod
+    def _fingerprint(cls, tpl: dict) -> str:
+        return hashlib.sha256(json.dumps(cls._stable(tpl), sort_keys=True, ensure_ascii=False,
+                                         default=str).encode()).hexdigest()
+
+    @staticmethod
+    def _template_version(client: Any, template_id: str, detail: dict) -> int | None:
+        """H chỉ trả ``version`` ở DTO danh sách (TaskTemplateModel.cs:12-21,35-48); detail có thể thiếu ⇒ lấy từ list."""
+        if detail.get("version") is not None:
+            return detail["version"]
+        for t in client.template_get_all() or []:
+            if str(t.get("id")) == str(template_id):
+                return t.get("version")
+        return None
+
+    @staticmethod
+    def _initial_status_id(statuses: list[dict]) -> str | None:
         """Trạng thái khởi tạo hợp lệ từ status/get-all: order nhỏ nhất, không hoàn thành, không ngoài quy trình."""
-        ok = [s for s in self.client.task_status_get_all() if s.get("id") and not s.get("isComplete")
-              and not s.get("isOutProcess")]
+        ok = [s for s in statuses if s.get("id") and not s.get("isComplete") and not s.get("isOutProcess")]
         return str(min(ok, key=lambda s: s.get("order") or 0)["id"]) if ok else None
 
     def _build_plan(self, work_code: str, template_id: str, apply_date: str) -> Plan:
         items = self.client.template_apply_preview(template_id, apply_date)
         tpl = self.client.template_get_by_id(template_id) or {}
+        tpl_version = self._template_version(self.client, template_id, tpl)
         parent = self.client.task_find_by_code(work_code)
         issues: list[Issue] = []
-        default_status = self._initial_status_id() if any(not i.get("statusId") for i in items) else None
-        if items and default_status is None and any(not i.get("statusId") for i in items):
+        statuses = self.client.task_status_get_all()
+        default_status = self._initial_status_id(statuses)
+        initial_ok = {str(s["id"]) for s in statuses if s.get("id") and not s.get("isComplete")
+                      and not s.get("isOutProcess")}
+
+        def status_of(it: dict) -> str | None:        # C07/N01: chỉ nhận trạng thái KHỞI TẠO hợp lệ (kể cả việc Cổng)
+            sid = it.get("statusId")
+            return str(sid) if sid and str(sid) in initial_ok else default_status
+        replaced = [i for i in items if i.get("statusId") and str(i["statusId"]) not in initial_ok]
+        if replaced:
+            issues.append(Issue(level="warning", code="STATUS_REPLACED",
+                                message=f"{len(replaced)} việc có statusId ở preview là trạng thái kết thúc/không hợp lệ "
+                                        f"khi tạo (kể cả Cổng); thay bằng trạng thái khởi tạo {default_status}"))
+        if items and default_status is None:
             issues.append(Issue(level="error", code="NO_STATUS",
-                                message="Preview thiếu statusId và HRM không có trạng thái khởi tạo hợp lệ"))
+                                message="HRM không có trạng thái khởi tạo hợp lệ (isComplete=false, isOutProcess=false)"))
         if not parent:
             issues.append(Issue(level="error", code="PARENT_NOT_FOUND",
                                 message=f"Không tìm thấy task đầu mục {work_code} trên HRM"))
@@ -194,8 +226,8 @@ class Planner:
                 start=it.get("startDate"), due=it.get("dueDate"), sort_order=it.get("sortOrder") or 0,
                 is_gate=bool(m), gate_no=int(m.group(1)) if m else None,
                 priority=it.get("priority"), tags=it.get("tags") or "",
-                status_id=it.get("statusId") or default_status, description=it.get("description"),
-                task_type=it.get("taskType"), estimated_hours=it.get("estimatedHours"),
+                status_id=status_of(it), description=it.get("description"),
+                task_type=it.get("taskType"), estimated_hours=it.get("estimatedHours"), radius=it.get("radius"),
                 position_ids=[str(x) for x in it.get("positionIds") or []],
                 follower_ids=[str(x) for x in it.get("followerIds") or []],
                 checklist_titles=[str(x) for x in it.get("checklistTitles") or []],
@@ -225,12 +257,12 @@ class Planner:
                 issues.append(Issue(level="error", code="ASSIGNEE_INVALID",
                                     message=f"Người nhận {s.assignee_id} của '{s.name}' không còn hợp lệ trên HRM"))
         fp = self._fingerprint(tpl)
-        core = {"work_code": work_code, "template_id": template_id, "template_version": tpl.get("version"),
+        core = {"work_code": work_code, "template_id": template_id, "template_version": tpl_version,
                 "template_fingerprint": fp, "apply_date": apply_date, "parent_task_id": parent and parent["id"],
                 "steps": [s.model_dump() for s in steps]}
         h = compute_hash(core)
         return Plan(plan_id=f"plan_{h[:16]}", plan_hash=h, work_code=work_code, template_id=template_id,
-                    template_version=tpl.get("version"), template_fingerprint=fp, apply_date=apply_date,
+                    template_version=tpl_version, template_fingerprint=fp, apply_date=apply_date,
                     parent_task_id=parent and parent["id"], project_id=parent and parent.get("projectId"),
                     steps=steps, gates=gates, issues=issues)
 
@@ -265,13 +297,14 @@ class Planner:
             self._advance(ctx)
         return self._view(ctx)
 
-    def resume(self, run_id: str, dry_run: bool = False, accept_template_version: int | None = None) -> RunView:
+    def resume(self, run_id: str, dry_run: bool = False, accept_template_version: int | None = None,
+               accept_template_fingerprint: str | None = None) -> RunView:
         ctx = self._load(run_id, dry_run)
         with self._locked(ctx):
             if not dry_run:
                 ctx = self._load(run_id, False)
-                if accept_template_version is not None:
-                    self._accept_template(ctx, accept_template_version)
+                if accept_template_version is not None or accept_template_fingerprint:
+                    self._accept_template(ctx, accept_template_version, accept_template_fingerprint)
             self._advance(ctx)
         return self._view(ctx)
 
@@ -282,7 +315,7 @@ class Planner:
         if base_version is None and base_fp is None:
             return None
         tpl = client.template_get_by_id(plan.template_id) or {}
-        cur_v, cur_fp = tpl.get("version"), self._fingerprint(tpl)
+        cur_v, cur_fp = self._template_version(client, plan.template_id, tpl), self._fingerprint(tpl)
         v_changed = base_version is not None and cur_v is not None and cur_v != base_version
         c_changed = base_fp is not None and cur_fp != base_fp
         if not (v_changed or c_changed):
@@ -291,21 +324,34 @@ class Planner:
 
     @staticmethod
     def _drift_text(d: dict) -> str:
+        if d["cur_version"] is None:
+            return "nội dung đổi (mẫu không có version)"
         return (f"version {d['base_version']} → {d['cur_version']}" if d["base_version"] != d["cur_version"]
                 else f"nội dung đổi, version vẫn {d['cur_version']}")
+
+    @staticmethod
+    def _accept_hint(d: dict) -> str:
+        """Tham số chấp nhận KHÔNG phụ thuộc cur_version=None (N04)."""
+        if d["cur_version"] is None:
+            return f"accept_template_fingerprint='{d['cur_fp'][:12]}'"
+        return f"accept_template_version={d['cur_version']}"
 
     def _template_drift(self, ctx: _Ctx) -> dict | None:
         r, p = ctx.run, ctx.plan
         return self._template_drift_of(ctx.client, p, r.accepted_template_version or p.template_version,
                                        r.accepted_template_fingerprint or p.template_fingerprint)
 
-    def _accept_template(self, ctx: _Ctx, version: int) -> None:
+    def _accept_template(self, ctx: _Ctx, version: int | None, fingerprint: str | None = None) -> None:
         drift = self._template_drift(ctx)
         if not drift:
             return
-        if version != drift["cur_version"]:
-            raise PlannerError(f"accept_template_version={version} không khớp version hiện tại của mẫu "
-                               f"({drift['cur_version']}); xem lại thay đổi của mẫu rồi xác nhận đúng version")
+        fp_ok = bool(fingerprint) and len(fingerprint) >= 8 and drift["cur_fp"].startswith(fingerprint.lower())
+        ver_ok = version is not None and drift["cur_version"] is not None and version == drift["cur_version"]
+        if not (ver_ok or fp_ok):
+            raise PlannerError(f"Xác nhận mẫu không khớp (version={version}, fingerprint={fingerprint}); mẫu hiện tại: "
+                               f"{self._drift_text(drift)}. Xem lại thay đổi của mẫu rồi gọi lại với "
+                               f"{self._accept_hint(drift)}")
+        version = drift["cur_version"]
         old = ctx.plan
         new = self._build_plan(old.work_code, old.template_id, old.apply_date)
         if new.errors:
@@ -321,7 +367,13 @@ class Planner:
             raise PlannerError("Cấu trúc các giai đoạn đã tạo đã đổi trong mẫu; không thể tiếp tục an toàn — "
                                "xử lý thủ công hoặc tạo run mới")
         merged = [old_by_id[s.step_id] if s.step_id in kept else s for s in new.steps]
-        gates: dict[int, str] = {s.gate_no: s.step_id for s in merged if s.is_gate}
+        gates: dict[int, str] = {}
+        for s in merged:                               # N03: bảo toàn cổng đã tạo; từ chối số cổng trùng TRƯỚC mọi ghi
+            if s.is_gate:
+                if s.gate_no in gates:
+                    raise PlannerError(f"Trùng số cổng {s.gate_no} sau khi gộp mẫu mới ({gates[s.gate_no]} và "
+                                       f"{s.step_id}); không chấp nhận — xử lý thủ công hoặc tạo run mới")
+                gates[s.gate_no] = s.step_id
         if not gates or sorted(gates) != list(range(1, len(gates) + 1)):
             raise PlannerError("Sau khi dựng lại snapshot, các cổng không còn liên tục từ 1; không chấp nhận")
         core = {"work_code": old.work_code, "template_id": old.template_id, "template_version": new.template_version,
@@ -424,6 +476,9 @@ class Planner:
                 self._fail(ctx, f"Cổng {gate_no}: HRM không xác nhận trạng thái hoàn thành")
                 return self._view(ctx)
             now = self.clock()
+            if ctx.steps[st.step_id].tainted:           # duyệt thật (người duyệt vừa PATCH) xóa dấu "tạo sẵn hoàn thành"
+                ctx.steps[st.step_id].tainted = False
+                self._save_step(ctx, ctx.steps[st.step_id])
             self._event(ctx, "gate_approved", {
                 "gate_no": gate_no, "task_id": st.task_id, "approver": approver, "via": via,
                 "approved_at": datetime.fromtimestamp(now, timezone.utc).isoformat(),
@@ -442,7 +497,7 @@ class Planner:
         drift = self._template_drift(ctx)
         if drift:
             reason = (f"Mẫu {ctx.plan.template_id} đổi {self._drift_text(drift)} giữa chừng; dừng tạo việc mới. "
-                      f"Xem lại mẫu rồi gọi plan_resume với accept_template_version={drift['cur_version']} để tiếp tục")
+                      f"Xem lại mẫu rồi gọi plan_resume với {self._accept_hint(drift)} để tiếp tục")
             self._set_state(ctx, "BLOCKED_TEMPLATE_CHANGED", reason)
             data = {"template_id": ctx.plan.template_id, "from_version": drift["base_version"],
                     "to_version": drift["cur_version"], "fingerprint": drift["cur_fp"][:12]}
@@ -495,6 +550,13 @@ class Planner:
         if (gs.task_id or "").startswith("dry:"):
             return False, wait
         task = ctx.client.task_get_by_id(gs.task_id)
+        if gs.tainted:                                  # N01: cổng sinh ra đã hoàn thành ⇒ phải được mở lại rồi duyệt thật
+            if _is_complete(task):
+                ctx.run.last_error = (f"Cổng {g} được HRM tạo ở trạng thái hoàn thành (không phải duyệt thật); không "
+                                      f"chấp nhận. {approver} cần mở lại cổng rồi duyệt bằng plan_approve_gate")
+                return False, wait
+            gs.tainted = False
+            self._save_step(ctx, gs)
         if not _is_complete(task):
             return False, wait
         by = task.get("completedById")
@@ -533,34 +595,38 @@ class Planner:
         marker = f"planner:{plan.work_code}:{ps.step_id}"
         parent_id = plan.parent_task_id if ps.parent_step_id is None else ctx.steps[ps.parent_step_id].task_id
         resumed = st.op_state == "CREATING"
-        found = self._creator.find_existing(marker, parent_id) if resumed else None   # đọc subTasks của cha
         if ctx.dry:
-            st.op_state, st.task_id = "CREATED", (found or {}).get("id") or f"dry:{ps.step_id}"
-            ctx.actions.append({"action": "adopt_task" if found else "create_task", "step_id": ps.step_id,
+            st.op_state, st.task_id = "CREATED", f"dry:{ps.step_id}"
+            ctx.actions.append({"action": "replay_create" if resumed else "create_task", "step_id": ps.step_id,
                                 "name": ps.name, "assignee_id": ps.assignee_id, "parent_task_id": parent_id})
             return
-        if not resumed:
-            st.op_state = "CREATING"
-            self._save_step(ctx, st)
-            self._event(ctx, "intent_create", {"step_id": ps.step_id, "marker": marker})
-        kind = "task_adopted"
-        if not found:
+        if not st.create_payload:                      # lần đầu (hoặc dữ liệu cũ chưa lưu payload): chốt payload + khóa
             if not ps.status_id:
                 raise PlannerError(f"Việc '{ps.name}' thiếu statusId hợp lệ; preview lại")
-            payload = self._create_payload(plan, ps, parent_id, marker)
-            key = idempotency_key(self.client.tenant, plan.work_code, ps.step_id)
+            st.create_payload = self._create_payload(plan, ps, parent_id, marker)
+            st.create_key = idempotency_key(self.client.tenant, plan.work_code, ps.step_id)
+        if not resumed:
+            st.op_state = "CREATING"
+            self._event(ctx, "intent_create", {"step_id": ps.step_id, "marker": marker, "key": st.create_key})
+        self._save_step(ctx, st)                       # payload + khóa bền TRƯỚC khi gọi HRM (crash ⇒ replay nguyên văn)
+        payload, key, kind = st.create_payload, st.create_key, ("task_adopted" if resumed else "task_created")
+        try:
             try:
-                try:
-                    found, kind = self._creator.create(payload, key), "task_created"
-                except AmbiguousWriteError:
-                    # Đối soát bằng Idempotency-Key: gửi LẠI cùng khóa+payload ⇒ HRM trả task đã commit (replay 200)
-                    found, kind = self._creator.create(payload, key), "task_adopted"
-            except HrmApiError as e:
-                if e.status == 409:
-                    raise HrmApiError(f"Xung đột Idempotency-Key (HTTP 409) ở bước {ps.step_id}: khóa đã gắn với "
-                                      f"payload khác; không tạo thêm. {e}", 409) from None
-                raise
+                found = self._creator.create(payload, key)
+            except AmbiguousWriteError:
+                # Đối soát bằng Idempotency-Key: gửi LẠI cùng khóa+payload ⇒ HRM trả task đã commit (replay 200)
+                found, kind = self._creator.create(payload, key), "task_adopted"
+        except HrmApiError as e:
+            if e.status == 409:                        # HRM thấy khóa gắn với payload khác: KHÔNG nhận task, giữ CREATING
+                msg = (f"Xung đột Idempotency-Key (HTTP 409) ở bước {ps.step_id}: khóa đã gắn với payload khác; "
+                       f"không tạo thêm và không nhận task đó. Điều tra task giữ khóa {key[:80]} rồi xử lý thủ công. {e}")
+                self._event(ctx, "create_conflict", {"step_id": ps.step_id, "key": key, "message": redact(msg)})
+                raise HrmApiError(msg, 409) from None
+            raise
         st.op_state, st.task_id, st.task_code = "CREATED", found["id"], found.get("code")
+        if ps.is_gate and _is_complete(found):         # N01: cổng sinh ra đã "hoàn thành" ⇒ không phải một lần duyệt thật
+            st.tainted = True
+            self._event(ctx, "gate_created_complete", {"step_id": ps.step_id, "task_id": st.task_id})
         self._save_step(ctx, st)
         self._event(ctx, kind, {"step_id": ps.step_id, "task_id": st.task_id, "code": st.task_code})
         ctx.actions.append({"action": "create_task" if kind == "task_created" else "adopt_task",
@@ -575,14 +641,14 @@ class Planner:
             "projectId": plan.project_id, "parentTaskId": parent_id, "assigneeId": ps.assignee_id,
             "reporterId": ps.reporter_id, "statusId": ps.status_id, "priority": ps.priority,
             "taskType": ps.task_type, "startDate": ps.start, "dueDate": ps.due,
-            "estimatedHours": ps.estimated_hours, "sortOrder": ps.sort_order,
+            "estimatedHours": ps.estimated_hours, "radius": ps.radius, "sortOrder": ps.sort_order,
             "tags": ",".join(x for x in (ps.tags, marker) if x)}
         if ps.follower_ids:
             p["followerIds"] = ps.follower_ids
         if ps.position_ids:
             p["taskPositions"] = [{"positionId": x} for x in ps.position_ids]
         if ps.checklist_titles:
-            p["checklists"] = [{"title": t, "sortOrder": i} for i, t in enumerate(ps.checklist_titles, 1)]
+            p["checklists"] = [{"title": t, "sortOrder": i} for i, t in enumerate(ps.checklist_titles)]   # H: 0-based
         return {k: v for k, v in p.items() if v is not None}
 
     def _publish_eligible(self, ctx: _Ctx) -> None:

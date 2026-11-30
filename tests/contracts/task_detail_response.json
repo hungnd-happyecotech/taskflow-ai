@@ -1,10 +1,11 @@
 {
   "_source": "hrm api/Application/Common/Response.cs:3-56 (envelope); api/Application/TaskServices/Dtos/TaskModel.cs:158-168 (TaskStatusFlags), :256 (AssigneeId), :361-375 (CompletedById/Status/ClientRequestKey), :413 (SubTasks); TaskService.cs:1833-1845 (get-by-id)",
   "_data_keys_required": ["id", "code", "title", "projectId", "parentTaskId", "assigneeId", "statusId", "completedById", "status", "subTasks"],
-  "_status_keys": ["id", "isComplete", "isOutProcess"],
+  "_status_keys": ["id", "name", "isComplete", "isOutProcess"],
+  "_note": "H TaskModel.cs:158-163,361-375,501-507: status có name; completedDate cấp ngoài; status CÓ THỂ null (planner coi null = chưa hoàn thành)",
   "isSuccess": true,
   "errorCode": 0,
-  "message": null,
+  "message": "Success",
   "data": {
     "id": "00000000-0000-0000-0000-000000000010",
     "code": "DA001-507-01",
@@ -14,7 +15,8 @@
     "assigneeId": "00000000-0000-0000-0000-000000000003",
     "statusId": "00000000-0000-0000-0000-000000000005",
     "completedById": null,
-    "status": {"id": "00000000-0000-0000-0000-000000000005", "isComplete": false, "isOutProcess": false},
+    "completedDate": null,
+    "status": {"id": "00000000-0000-0000-0000-000000000005", "name": "Chưa làm", "isComplete": false, "isOutProcess": false},
     "subTasks": []
   }
 }

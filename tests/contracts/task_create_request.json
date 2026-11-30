@@ -1,5 +1,7 @@
 {
   "_source": "hrm api/Application/TaskServices/Dtos/TaskModel.cs:181-189 (Title), :256 (AssigneeId), :286 (StatusId), :301-311 (TaskType/EstimatedHours/SortOrder/Tags), :425-445 (Checklists/FollowerIds/TaskPositions); api/WebApi/Controllers/TaskController.cs:127-139 (header Idempotency-Key); api/Application/TaskServices/Dtos/TaskPositionModel.cs:9-16; TaskModel.cs:570-580 (TaskChecklistModel)",
+  "_radius_source": "H TaskTemplateApplyModel.cs:61, TaskTemplateApplyService.cs:182-184,215-217 (preview xuất radius); TaskModel.cs:345-348, AppTask.cs:165-168, MapperProfile.cs:49-62 (create map radius, cần cho CheckInOut)",
+  "_checklist_order": "H TaskService.cs:1105-1119 tự đánh sortOrder 0-based theo thứ tự mảng",
   "_required": ["title", "projectId", "parentTaskId", "assigneeId", "statusId"],
   "title": "Việc 1: Phân tích",
   "description": "Mô tả",
@@ -13,9 +15,10 @@
   "startDate": "2026-12-01T08:00:00",
   "dueDate": "2026-12-02T17:00:00",
   "estimatedHours": 4.5,
+  "radius": 150,
   "sortOrder": 1,
   "tags": "planner:DA001-507:d1",
   "followerIds": ["00000000-0000-0000-0000-000000000006"],
-  "checklists": [{"title": "Kiểm tra A", "sortOrder": 1}],
+  "checklists": [{"title": "Kiểm tra A", "sortOrder": 0}],
   "taskPositions": [{"positionId": "00000000-0000-0000-0000-000000000007"}]
 }

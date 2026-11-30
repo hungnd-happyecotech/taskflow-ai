@@ -100,8 +100,8 @@ def test_c02_walks_every_page_to_find_exact_code(fake):
 
 # ---------------------------------------------------------------- C03: đầu mục nằm dưới task khác
 def test_c03_parent_found_under_another_task_via_subtasks(fake, db):
-    fake.tasks["grp"] = {"id": "grp", "code": "GRP-1", "title": "Nhóm", "statusId": TODO, "parentTaskId": None}
-    fake.tasks[fake.parent_id]["parentTaskId"] = "grp"
+    fake.tasks["grp"] = {"id": "grp", "code": "DA001-5", "title": "Nhóm", "statusId": TODO, "parentTaskId": None}
+    fake.tasks[fake.parent_id]["parentTaskId"] = "grp"      # mã con = mã cha + 2 ký tự (H BuildSubTaskTree)
     plan = planner_for(fake, db).preview(WORK, "tpl-1", "2026-12-01")
     assert plan.parent_task_id == fake.parent_id
     assert not [i for i in plan.issues if i.code == "PARENT_NOT_FOUND"]
@@ -132,7 +132,7 @@ def test_c04_timeout_after_commit_reconciled_by_idempotency_key_without_tag_sear
     fake.drop_after_commit.add("/api/task/create")
     p, _, run = started(fake, db)
     assert run.state == "WAIT_GATE_1"
-    assert len([t for t in fake.tasks.values() if t.get("code", "").startswith("DA001-507-")]) == 3
+    assert len(fake.tasks) - 1 == 3                     # đúng 3 việc của giai đoạn 1, không trùng
     assert fake.idem_replays >= 1
     for r in fake.requests:
         assert "planner:" not in r["query"].get("keyword", "")
@@ -172,7 +172,7 @@ def test_c05_c06_c07_c08_create_payload_matches_hrm_dto_and_preview(fake, db):
     assert t["estimatedHours"] == 4.5 and t["sortOrder"] == p["sortOrder"]     # C08
     assert t["followerIds"] == ["u-ba"] and t["taskPositions"] == [{"positionId": "pos-1"}]
     assert [c["title"] for c in t["checklists"]] == ["Kiểm tra A", "Kiểm tra B"]
-    assert [c["sortOrder"] for c in t["checklists"]] == [1, 2]
+    assert [c["sortOrder"] for c in t["checklists"]] == [0, 1]       # H đánh 0-based theo mảng
     assert t["tags"].endswith(f"planner:{WORK}:d1")                           # marker vẫn để truy vết
 
 

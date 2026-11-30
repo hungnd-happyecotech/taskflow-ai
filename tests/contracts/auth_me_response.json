@@ -3,7 +3,7 @@
   "_data_keys_required": ["id", "database"],
   "isSuccess": true,
   "errorCode": 0,
-  "message": null,
+  "message": "Success",
   "data": {
     "id": "00000000-0000-0000-0000-000000000003",
     "userName": "dev",

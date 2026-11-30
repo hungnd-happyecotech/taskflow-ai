@@ -32,7 +32,7 @@ class Section(BaseModel):
 
 def planner_from_env() -> Planner:
     s = Settings.from_env()
-    client = HrmClient(s.base_url, s.token.get_secret_value(), timeout=s.timeout, identity=s.identity,
+    client = HrmClient(s.base_url, s.token.get_secret_value(), timeout=s.timeout, identity=s.identity, actor_id=s.actor_id,
                        refresh_token=s.refresh_token.get_secret_value() if s.refresh_token else None)
     return Planner(Store(s.db_path), client, complete_status_id=s.complete_status_id)
 
@@ -105,11 +105,12 @@ def create_server(planner_factory: Callable[[], Planner] = planner_from_env,
     @mcp.tool(annotations=rw)
     def plan_resume(run_id: RunId,
                     dry_run: Annotated[bool, Field(description="true = chỉ xem bước kế tiếp, không ghi")] = False,
-                    accept_template_version: Annotated[int | None, Field(ge=1, description="Chỉ khi run đang BLOCKED_TEMPLATE_CHANGED: version mới của mẫu mà NGƯỜI DÙNG đã xem và đồng ý tiếp tục")] = None) -> dict:
+                    accept_template_version: Annotated[int | None, Field(ge=1, description="Chỉ khi run đang BLOCKED_TEMPLATE_CHANGED: version mới của mẫu mà NGƯỜI DÙNG đã xem và đồng ý tiếp tục")] = None,
+                    accept_template_fingerprint: Annotated[str | None, Field(min_length=8, max_length=64, description="Dùng thay accept_template_version khi mẫu KHÔNG có version (HRM không trả): mã vân tay nội dung mẫu (≥8 ký tự hex đầu) hiển thị trong wait_reason")] = None) -> dict:
         """Đọc lại HRM và đưa run tiến tới điểm chờ kế tiếp (cổng chưa duyệt / việc của người khác chưa hoàn thành).
         An toàn khi gọi lại nhiều lần và sau khi tiến trình bị chết: không tạo việc trùng. Không bao giờ tự đặt trạng thái cổng.
         Nếu mẫu công việc đổi version giữa chừng, run dừng ở BLOCKED_TEMPLATE_CHANGED cho tới khi người dùng chấp nhận version mới."""
-        return run(lambda p: p.resume(run_id, dry_run, accept_template_version).model_dump(mode="json"))
+        return run(lambda p: p.resume(run_id, dry_run, accept_template_version, accept_template_fingerprint).model_dump(mode="json"))
 
     @mcp.tool(annotations=rw)
     async def plan_approve_gate(
