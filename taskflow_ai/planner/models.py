@@ -35,7 +35,7 @@ class PlanStep(BaseModel):
     description: str | None = None
     task_type: int | None = None
     estimated_hours: float | None = None
-    radius: float | None = None          # bán kính (CheckInOut); H TaskApplyItem.Radius → TaskModel.Radius (C08)
+    radius: int | None = None         # bán kính (CheckInOut); H TaskApplyItem.Radius → TaskModel.Radius (C08)
     position_ids: list[str] = Field(default_factory=list)
     follower_ids: list[str] = Field(default_factory=list)
     checklist_titles: list[str] = Field(default_factory=list)
