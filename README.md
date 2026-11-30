@@ -163,6 +163,14 @@ Dòng dạng `| a | b |` trong `text` thành bảng thật (lặp hàng tiêu đ
 Ghi tóm tắt vào Result/Description: móc `Planner(result_writer=...)`, mặc định tắt vì chưa có endpoint cập nhật riêng
 (`PUT /task/update` ghi đè cả TaskModel).
 
+## Giới hạn kiểm tra kiểu dữ liệu (review4, chưa xử lý)
+
+Planner chép giá trị từ preview của HRM nên chưa tự kiểm lại: GUID hợp lệ cho `projectId/statusId/parentTaskId/assigneeId/reporterId/positionId/followerIds`
+và `HRM_COMPLETE_STATUS_ID`; miền enum `priority` (0–5) và `taskType` (0–4); định dạng `startDate/dueDate`; `estimatedHours` đi qua float
+(HRM dùng decimal); miền Int32 của `radius/sortOrder`. HRM từ chối giá trị sai bằng lỗi 4xx. Cổng tạo ở trạng thái hoàn thành hoặc phát
+hiện hoàn thành khi replay thì giữ chờ (fail-closed) và cần người duyệt đặt lại. Regex `redact()` có thể che nhầm nhãn như `session_token: metrics`
+(thà che thừa) và có thể để lọt giá trị chứa dấu nháy lồng nhau trong JSON escape nhiều lớp.
+
 ## Cấp token DEV (dán)
 
 MVP chưa có đăng nhập SSO cho agent. Lấy token của chính bạn: đăng nhập HRM trên trình duyệt → DevTools → Application →

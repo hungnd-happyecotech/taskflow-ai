@@ -23,9 +23,9 @@ _PATTERNS = [
     (re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*"), "[REDACTED]"),
     # key=value / key: value với khóa nhạy cảm
     (re.compile(r"(?i)(?<![A-Za-z0-9])((?:client|refresh|access|id)?[_-]?(?:password|passwd|pwd|secret|token)|api[_-]?key|authorization)"
-                r"(\s*[=:]\s*)[^\s\"',;&\\]+"), r"\1\2[REDACTED]"),
-    # URL có userinfo: scheme://user:pass@host
-    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:]+:[^\s/@]+@"), r"\1[REDACTED]@"),
+                r"(\s*[=:]\s*)(?:[^\s\"',;&\\]|\\(?![\"']))+"), r"\1\2[REDACTED]"),
+    # URL có userinfo: scheme://user:pass@host (userinfo không vượt qua / ? #)
+    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^\s/@:?#]+:[^\s/@?#]+@"), r"\1[REDACTED]@"),
     # JSON bị escape (một hoặc nhiều lớp): \"token\": \"xxx\"
     (re.compile(rf"(?i)(\\+\")({_SENSITIVE})(\\+\")(\s*[:=]\s*)(\\+\")((?:(?!\\+\").)*)(\\+\")"),
      r"\1\2\3\4\5[REDACTED]\7"),
@@ -35,6 +35,7 @@ _PATTERNS = [
 def redact(text: object, limit: int = MAX_MESSAGE) -> str:
     """Che Bearer/token/password rồi cắt độ dài. An toàn để đưa vào state/audit/thông báo lỗi."""
     s = str(text if text is not None else "")
+    s = s[: max(limit * 4, 1024)]                       # giới hạn công việc của regex (tránh gần bậc hai trên chuỗi dài)
     for pat, repl in _PATTERNS:
         s = pat.sub(repl, s)
     s = s.replace("\x00", " ")

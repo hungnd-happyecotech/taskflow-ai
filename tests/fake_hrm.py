@@ -50,7 +50,10 @@ def fail(msg: str, status: int = 200, code: int = 0) -> httpx.Response:
 
 def payload_hash(body: dict) -> str:
     canon = {k: body.get(k) for k in _HASH_FIELDS}
-    canon["checklists"] = [c.get("title") for c in body.get("checklists") or []]
+    # H TaskService.ComputeCreatePayloadHash (2ef7869): thêm SortOrder + TaskPositions; checklist trim tiêu đề
+    canon["sortOrder"] = body.get("sortOrder")
+    canon["taskPositions"] = sorted(p.get("positionId") for p in body.get("taskPositions") or [])
+    canon["checklists"] = [(c.get("title") or "").strip() for c in body.get("checklists") or []]
     canon["followerIds"] = sorted(body.get("followerIds") or [])
     return hashlib.sha256(json.dumps(canon, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 

@@ -222,7 +222,10 @@ class HrmClient:
                              json={"statusId": status_id})
 
     def task_get_by_id(self, task_id: str) -> dict:
-        return self._request("GET", f"/api/task/get-by-id/{task_id}")
+        data = self._request("GET", f"/api/task/get-by-id/{task_id}")
+        if not isinstance(data, dict):                 # data=null / body 200 không phải object ⇒ lỗi rõ ràng, không AttributeError
+            raise HrmApiError(f"GET /api/task/get-by-id/{task_id}: phản hồi không phải object công việc", 502)
+        return data
 
     def task_status_get_all(self) -> list[dict]:
         return self._request("GET", "/api/task/status/get-all") or []
