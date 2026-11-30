@@ -1,0 +1,139 @@
+"""FastMCP server: tool nghiệp vụ cho AI Task Planner (stdio mặc định, --http streamable).
+
+Cấu hình qua env: HRM_BASE_URL, HRM_TOKEN (bắt buộc, chỉ cần khi gọi tool đầu tiên);
+HRM_REFRESH_TOKEN, HRM_USER_ID, HRM_COMPLETE_STATUS_ID, TASKFLOW_AI_DB, HRM_TIMEOUT (tuỳ chọn).
+"""
+from __future__ import annotations
+
+import argparse
+import threading
+from typing import Annotated, Callable
+
+from fastmcp import FastMCP
+from fastmcp.exceptions import ToolError
+from mcp.types import ToolAnnotations
+from pydantic import BaseModel, Field
+
+from .client import HrmClient, HrmError
+from .config import Settings
+from .planner import Planner, PlannerError, Store
+
+WorkCode = Annotated[str, Field(pattern=r"^[A-Za-z0-9._-]{1,64}$", description="Mã đầu mục HRM, vd DA001-507")]
+RunId = Annotated[str, Field(pattern=r"^run_[0-9a-f]{12}$", description="run_id do plan_start trả về")]
+StepId = Annotated[str, Field(min_length=1, max_length=64, description="step_id trong kế hoạch (templateDetailId)")]
+
+
+class Section(BaseModel):
+    heading: str = Field(min_length=1, max_length=200, description="Tiêu đề mục")
+    text: str = Field(max_length=20000, description="Nội dung văn bản của mục")
+
+
+def planner_from_env() -> Planner:
+    s = Settings.from_env()
+    client = HrmClient(s.base_url, s.token.get_secret_value(), timeout=s.timeout, user_id=s.user_id,
+                       refresh_token=s.refresh_token.get_secret_value() if s.refresh_token else None)
+    return Planner(Store(s.db_path), client, complete_status_id=s.complete_status_id)
+
+
+def create_server(planner_factory: Callable[[], Planner] = planner_from_env) -> FastMCP:
+    mcp = FastMCP("taskflow-ai", instructions=(
+        "AI Task Planner cho HRM/TaskFlow. Quy trình: plan_preview → (xem issues) → plan_start dry_run=true → "
+        "plan_start. Planner tạo việc 1 + việc con rồi DỪNG ở Cổng 1. Chỉ người duyệt thật được duyệt cổng: "
+        "hỏi người dùng và gọi plan_approve_gate kèm câu xác nhận nguyên văn của họ. Bạn (LLM) chỉ viết nội dung "
+        "qua plan_submit_content; cấu trúc việc do mẫu quyết định."))
+    lock = threading.Lock()
+    holder: dict[str, Planner] = {}
+
+    def planner() -> Planner:
+        with lock:
+            if "p" not in holder:
+                try:
+                    holder["p"] = planner_factory()
+                except ValueError as e:
+                    raise ToolError(str(e)) from None
+            return holder["p"]
+
+    def run(fn):
+        try:
+            return fn(planner())
+        except (PlannerError, HrmError) as e:
+            raise ToolError(str(e)) from None
+
+    ro = ToolAnnotations(readOnlyHint=True, idempotentHint=True, openWorldHint=True)
+    rw = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True)
+
+    @mcp.tool(annotations=ro)
+    def plan_preview(work_code: WorkCode,
+                     template_id: Annotated[str, Field(min_length=1, max_length=64, description="Id mẫu công việc (AppTaskTemplate)")],
+                     apply_date: Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$", description="Ngày áp dụng YYYY-MM-DD")]) -> dict:
+        """Lập kế hoạch (KHÔNG ghi HRM): đọc mẫu công việc + preview ngày/người nhận, tìm task đầu mục
+        `work_code`, trả plan_id, plan_hash, các bước (cha/con, hạn, người nhận), các cổng và danh sách `issues`.
+        Phải không còn issue mức error mới gọi được plan_start. Cấu trúc do mẫu quyết định, không tự bịa thêm việc."""
+        return run(lambda p: p.preview(work_code, template_id, apply_date).model_dump(mode="json"))
+
+    @mcp.tool(annotations=rw)
+    def plan_start(plan_id: Annotated[str, Field(min_length=1, max_length=64)],
+                   plan_hash: Annotated[str, Field(min_length=8, max_length=128, description="plan_hash từ plan_preview")],
+                   request_id: Annotated[str, Field(min_length=8, max_length=64, description="Khóa idempotency do bạn sinh; gọi lại cùng giá trị trả về run cũ")],
+                   dry_run: Annotated[bool, Field(description="true = chỉ liệt kê hành động dự kiến, KHÔNG ghi HRM/SQLite")] = False) -> dict:
+        """Bắt đầu run cho một mã đầu mục (1 run/mã): tạo việc 1 + các việc con dưới task đầu mục rồi DỪNG ở
+        Cổng 1 (state WAIT_GATE_1). Idempotent theo request_id; plan_hash phải khớp bản preview. Nên gọi dry_run=true trước."""
+        return run(lambda p: p.start(plan_id, plan_hash, request_id, dry_run).model_dump(mode="json"))
+
+    @mcp.tool(annotations=ro)
+    def plan_status(run_id: RunId) -> dict:
+        """Xem trạng thái bền của run (không gọi HRM): state, lý do đang chờ (cổng/người khác), từng bước với
+        task_id/mã task, nội dung còn thiếu (pending_content) và lỗi gần nhất."""
+        return run(lambda p: p.status(run_id).model_dump(mode="json"))
+
+    @mcp.tool(annotations=rw)
+    def plan_submit_content(run_id: RunId, step_id: StepId,
+                            revision: Annotated[int, Field(ge=0, description="Phiên bản hiện tại của nháp (0 nếu chưa có); sai sẽ bị từ chối")],
+                            sections: Annotated[list[Section], Field(min_length=1, max_length=50, description="Nội dung theo mục")]) -> dict:
+        """Lưu nội dung (do bạn soạn) cho một bước thành nháp có version. Việc của chính chủ run được đăng lên
+        'kết quả' task ngay sau Cổng 1; việc của người khác chỉ giữ nháp nội bộ tới khi Cổng 2 được duyệt.
+        Không dùng cho việc 'Cổng'."""
+        return run(lambda p: p.submit_content(run_id, step_id, revision, [s.model_dump() for s in sections]).model_dump(mode="json"))
+
+    @mcp.tool(annotations=rw)
+    def plan_resume(run_id: RunId,
+                    dry_run: Annotated[bool, Field(description="true = chỉ xem bước kế tiếp, không ghi")] = False) -> dict:
+        """Đọc lại HRM và đưa run tiến tới điểm chờ kế tiếp (cổng chưa duyệt / việc của người khác chưa hoàn thành).
+        An toàn khi gọi lại nhiều lần và sau khi tiến trình bị chết: không tạo việc trùng. Không bao giờ tự đặt trạng thái cổng."""
+        return run(lambda p: p.resume(run_id, dry_run).model_dump(mode="json"))
+
+    @mcp.tool(annotations=rw)
+    def plan_approve_gate(run_id: RunId,
+                          gate_no: Annotated[int, Field(ge=1, le=20, description="Số cổng (1, 2, …)")],
+                          user_confirmation: Annotated[str, Field(min_length=10, max_length=1000, description="Câu xác nhận NGUYÊN VĂN của người duyệt, nêu rõ mã đầu mục và 'cổng N'")]) -> dict:
+        """Ghi nhận người dùng duyệt cổng. CHỈ gọi khi chính người duyệt vừa xác nhận tường minh trong chat (dán
+        nguyên văn vào user_confirmation, có mã đầu mục và số cổng); tuyệt đối không tự suy diễn hay tự duyệt.
+        Server đặt việc 'Cổng' hoàn thành bằng token của chính người duyệt (phải là assignee của việc cổng),
+        ghi audit người duyệt + câu xác nhận, rồi tiếp tục run."""
+        return run(lambda p: p.approve_gate(run_id, gate_no, user_confirmation).model_dump(mode="json"))
+
+    return mcp
+
+
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(
+        prog="python -m taskflow_ai.server",
+        description="MCP server AI Task Planner (HRM/TaskFlow). Mặc định stdio; cấu hình qua env "
+                    "HRM_BASE_URL, HRM_TOKEN (+ HRM_REFRESH_TOKEN, HRM_USER_ID, HRM_COMPLETE_STATUS_ID, TASKFLOW_AI_DB).")
+    ap.add_argument("--http", action="store_true", help="chạy streamable-HTTP thay vì stdio (cần xác thực từng người ở lớp trước)")
+    ap.add_argument("--host", default="127.0.0.1", help="host cho --http (mặc định 127.0.0.1)")
+    ap.add_argument("--port", type=int, default=8000, help="port cho --http (mặc định 8000)")
+    return ap.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> None:
+    a = parse_args(argv)
+    server = create_server()
+    if a.http:
+        server.run(transport="http", host=a.host, port=a.port)
+    else:
+        server.run(show_banner=False)
+
+
+if __name__ == "__main__":
+    main()
