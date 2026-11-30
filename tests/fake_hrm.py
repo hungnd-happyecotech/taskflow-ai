@@ -43,6 +43,8 @@ class FakeHrm:
         self.refresh_calls = 0
         self.faults: list[Callable[[httpx.Request], httpx.Response | None]] = []
         self.drop_after_commit: set[str] = set()   # path -> commit rồi ném timeout
+        self.template_version = 3
+        self.blobs: dict[str, bytes] = {}
         self.parent_id = "parent-507"
         self.tasks[self.parent_id] = {
             "id": self.parent_id, "code": parent_code, "name": "Đầu mục", "projectId": "proj-1",
@@ -50,6 +52,17 @@ class FakeHrm:
         self.transport = httpx.MockTransport(self.handle)
 
     # ---- helpers -----------------------------------------------------
+    @staticmethod
+    def _file_bytes(req: httpx.Request) -> bytes:
+        boundary = re.search(r"boundary=([^;]+)", req.headers["content-type"]).group(1).strip('"').encode()
+        for part in req.content.split(b"--" + boundary):
+            if b'name="file"' in part:
+                return part.split(b"\r\n\r\n", 1)[1].removesuffix(b"\r\n")
+        return b""
+
+    def attachment_bytes(self, att_id: str) -> bytes:
+        return self.blobs[att_id]
+
     def user_of(self, req: httpx.Request) -> str | None:
         h = req.headers.get("authorization", "")
         if not h.startswith("Bearer tok-"):
@@ -100,9 +113,9 @@ class FakeHrm:
     def route(self, req: httpx.Request, path: str, user: str) -> httpx.Response:
         m = req.method
         if path == "/api/task-template/get-all" and m == "GET":
-            return ok([{"id": "tpl-1", "name": "Phát triển tính năng", "version": 3}])
+            return ok([{"id": "tpl-1", "name": "Phát triển tính năng", "version": self.template_version}])
         if path.startswith("/api/task-template/get-by-id/") and m == "GET":
-            return ok({"id": "tpl-1", "name": "Phát triển tính năng", "version": 3})
+            return ok({"id": "tpl-1", "name": "Phát triển tính năng", "version": self.template_version})
         if path == "/api/task-template-apply/preview" and m == "POST":
             return ok(self.preview_items)
         if path == "/api/task/create" and m == "POST":
@@ -146,6 +159,7 @@ class FakeHrm:
             self.attachments[aid] = {"id": aid, "fileName": fn, "entityId": fields["entityId"],
                                      "entityType": int(fields["entityType"]),
                                      "fileGroup": int(fields["fileGroup"]), "size": len(req.content)}
+            self.blobs[aid] = self._file_bytes(req)
             return ok(self.attachments[aid])
         if path == "/api/attachment/get-by-entity" and m == "GET":
             q = parse_qs(req.url.query.decode())

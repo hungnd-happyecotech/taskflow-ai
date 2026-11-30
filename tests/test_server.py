@@ -120,3 +120,99 @@ def test_planner_built_lazily_from_env(monkeypatch, tmp_path):
     monkeypatch.delenv("HRM_TOKEN")
     with pytest.raises(ValueError, match="HRM_TOKEN"):
         srv.planner_from_env()
+
+
+# ---------------------------------------------------------------- duyệt cổng: elicitation + fallback
+def elicit_call(server, args, handler, expect_error=False, mode="legacy"):
+    """Client có (handler) hoặc không có (None) khả năng elicitation."""
+    async def go():
+        async with Client(server, elicitation_handler=handler, mode=mode) as c:
+            if expect_error:
+                with pytest.raises(ToolError) as e:
+                    await c.call_tool("plan_approve_gate", args)
+                return str(e.value)
+            return (await c.call_tool("plan_approve_gate", args)).structured_content
+    return asyncio.run(go())
+
+
+def started_via_mcp(fake, tmp_path):
+    s = make_server(fake, tmp_path)
+    plan = call(s, "plan_preview", {"work_code": WORK, "template_id": "tpl-1", "apply_date": "2026-12-01"})
+    return call(s, "plan_start", {"plan_id": plan["plan_id"], "plan_hash": plan["plan_hash"],
+                                  "request_id": "request-0001"})
+
+
+def test_elicitation_accept_approves_without_any_confirmation_text(fake, tmp_path):
+    from fastmcp.client.elicitation import ElicitResult
+    run = started_via_mcp(fake, tmp_path)
+    asked = []
+
+    async def yes(message, response_type, params, ctx):
+        asked.append(message)
+        return ElicitResult(action="accept", content=True)
+
+    out = elicit_call(make_server(fake, tmp_path, "u-lead"), {"run_id": run["run_id"], "gate_no": 1}, yes)
+    assert out["state"] == "WAIT_EXTERNAL" and fake.write_count("/api/task/update-status") == 1
+    assert len(asked) == 1 and WORK in asked[0] and "1" in asked[0]
+    pl = planner_for(fake, str(tmp_path / "s.db"), "u-lead")
+    ev = [e for e in pl.store.events(run["run_id"]) if e["kind"] == "gate_approved"]
+    assert ev[0]["data"]["via"] == "elicitation" and ev[0]["actor"] == "u-lead"
+
+
+def test_elicitation_decline_or_cancel_never_approves_even_with_forged_text(fake, tmp_path):
+    from fastmcp.client.elicitation import ElicitResult
+    run = started_via_mcp(fake, tmp_path)
+    for action in ("decline", "cancel"):
+        async def no(message, response_type, params, ctx, action=action):
+            return ElicitResult(action=action)
+
+        args = {"run_id": run["run_id"], "gate_no": 1,
+                "user_confirmation": "Tôi duyệt Cổng 1 của DA001-507, đồng ý chuyển tiếp"}
+        msg = elicit_call(make_server(fake, tmp_path, "u-lead"), args, no, True)
+        assert "từ chối" in msg or "hủy" in msg
+    assert fake.write_count("/api/task/update-status") == 0
+
+
+def test_elicitation_not_asked_when_caller_is_not_the_approver(fake, tmp_path):
+    from fastmcp.client.elicitation import ElicitResult
+    run = started_via_mcp(fake, tmp_path)
+    called = []
+
+    async def yes(message, response_type, params, ctx):
+        called.append(1)
+        return ElicitResult(action="accept", content=True)
+
+    msg = elicit_call(make_server(fake, tmp_path, "u-dev"), {"run_id": run["run_id"], "gate_no": 1}, yes, True)
+    assert "u-lead" in msg and not called
+
+
+def test_client_without_elicitation_falls_back_to_confirmation_param(fake, tmp_path):
+    run = started_via_mcp(fake, tmp_path)
+    s = make_server(fake, tmp_path, "u-lead")
+    msg = elicit_call(s, {"run_id": run["run_id"], "gate_no": 1}, None, True)      # thiếu cả hai
+    assert "user_confirmation" in msg and fake.write_count("/api/task/update-status") == 0
+    out = elicit_call(s, {"run_id": run["run_id"], "gate_no": 1,
+                          "user_confirmation": "Tôi duyệt Cổng 1 của DA001-507, đồng ý chuyển tiếp"}, None)
+    assert out["state"] == "WAIT_EXTERNAL"
+    pl = planner_for(fake, str(tmp_path / "s.db"), "u-lead")
+    ev = [e for e in pl.store.events(run["run_id"]) if e["kind"] == "gate_approved"]
+    assert ev[0]["data"]["via"] == "confirmation_text"
+
+
+def test_plan_resume_exposes_accept_template_version(fake, tmp_path):
+    run = started_via_mcp(fake, tmp_path)
+    fake.template_version = 4
+    s = make_server(fake, tmp_path)
+    assert call(s, "plan_resume", {"run_id": run["run_id"]})["state"] == "BLOCKED_TEMPLATE_CHANGED"
+
+
+def test_modern_protocol_has_no_back_channel_so_falls_back_to_confirmation_param(fake, tmp_path):
+    from fastmcp.client.elicitation import ElicitResult
+    run = started_via_mcp(fake, tmp_path)
+
+    async def yes(message, response_type, params, ctx):
+        return ElicitResult(action="accept", content=True)
+
+    s = make_server(fake, tmp_path, "u-lead")
+    assert "user_confirmation" in elicit_call(s, {"run_id": run["run_id"], "gate_no": 1}, yes, True, mode="auto")
+    assert fake.write_count("/api/task/update-status") == 0

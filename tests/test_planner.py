@@ -222,7 +222,8 @@ def test_revised_content_replaces_attachment(fake, db):
     p.submit_content(run.run_id, "d1a", 0, [{"heading": "v1", "text": "x"}])
     p.submit_content(run.run_id, "d1a", 1, [{"heading": "v2", "text": "y"}])
     assert len(fake.attachments) == 1
-    assert next(iter(fake.attachments.values()))["fileName"].endswith("-v2.md")
+    assert "-v2-" in next(iter(fake.attachments.values()))["fileName"]
+    assert next(iter(fake.attachments.values()))["fileName"].endswith(".docx")
 
 
 # ---------------------------------------------------------------- A5: idempotency / resume

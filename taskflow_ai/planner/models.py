@@ -84,6 +84,7 @@ class Run(BaseModel):
     last_error: str | None = None
     next_root: int = 0
     gates_passed: int = 0
+    accepted_template_version: int | None = None   # người dùng đã chấp nhận mẫu đổi version
 
 
 class RunView(BaseModel):

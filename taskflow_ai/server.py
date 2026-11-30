@@ -9,7 +9,7 @@ import argparse
 import threading
 from typing import Annotated, Callable
 
-from fastmcp import FastMCP
+from fastmcp import Context, FastMCP
 from fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
@@ -97,20 +97,40 @@ def create_server(planner_factory: Callable[[], Planner] = planner_from_env) -> 
 
     @mcp.tool(annotations=rw)
     def plan_resume(run_id: RunId,
-                    dry_run: Annotated[bool, Field(description="true = chỉ xem bước kế tiếp, không ghi")] = False) -> dict:
+                    dry_run: Annotated[bool, Field(description="true = chỉ xem bước kế tiếp, không ghi")] = False,
+                    accept_template_version: Annotated[int | None, Field(ge=1, description="Chỉ khi run đang BLOCKED_TEMPLATE_CHANGED: version mới của mẫu mà NGƯỜI DÙNG đã xem và đồng ý tiếp tục")] = None) -> dict:
         """Đọc lại HRM và đưa run tiến tới điểm chờ kế tiếp (cổng chưa duyệt / việc của người khác chưa hoàn thành).
-        An toàn khi gọi lại nhiều lần và sau khi tiến trình bị chết: không tạo việc trùng. Không bao giờ tự đặt trạng thái cổng."""
-        return run(lambda p: p.resume(run_id, dry_run).model_dump(mode="json"))
+        An toàn khi gọi lại nhiều lần và sau khi tiến trình bị chết: không tạo việc trùng. Không bao giờ tự đặt trạng thái cổng.
+        Nếu mẫu công việc đổi version giữa chừng, run dừng ở BLOCKED_TEMPLATE_CHANGED cho tới khi người dùng chấp nhận version mới."""
+        return run(lambda p: p.resume(run_id, dry_run, accept_template_version).model_dump(mode="json"))
 
     @mcp.tool(annotations=rw)
-    def plan_approve_gate(run_id: RunId,
-                          gate_no: Annotated[int, Field(ge=1, le=20, description="Số cổng (1, 2, …)")],
-                          user_confirmation: Annotated[str, Field(min_length=10, max_length=1000, description="Câu xác nhận NGUYÊN VĂN của người duyệt, nêu rõ mã đầu mục và 'cổng N'")]) -> dict:
-        """Ghi nhận người dùng duyệt cổng. CHỈ gọi khi chính người duyệt vừa xác nhận tường minh trong chat (dán
-        nguyên văn vào user_confirmation, có mã đầu mục và số cổng); tuyệt đối không tự suy diễn hay tự duyệt.
-        Server đặt việc 'Cổng' hoàn thành bằng token của chính người duyệt (phải là assignee của việc cổng),
-        ghi audit người duyệt + câu xác nhận, rồi tiếp tục run."""
-        return run(lambda p: p.approve_gate(run_id, gate_no, user_confirmation).model_dump(mode="json"))
+    async def plan_approve_gate(
+            run_id: RunId,
+            gate_no: Annotated[int, Field(ge=1, le=20, description="Số cổng (1, 2, …)")],
+            ctx: Context,
+            user_confirmation: Annotated[str | None, Field(max_length=1000, description="CHỈ dùng khi client không hỗ trợ elicitation: câu xác nhận NGUYÊN VĂN của người duyệt, nêu rõ mã đầu mục và 'cổng N'")] = None) -> dict:
+        """Ghi nhận người dùng duyệt cổng. Server hỏi xác nhận tường minh qua MCP elicitation (hộp thoại do
+        client hiển thị cho người dùng, agent không giả mạo được). Chỉ khi client KHÔNG hỗ trợ elicitation mới
+        dùng user_confirmation: dán nguyên văn câu người duyệt vừa xác nhận trong chat (có mã đầu mục và
+        'cổng N'); tuyệt đối không tự suy diễn hay tự duyệt. Server đặt việc 'Cổng' hoàn thành bằng token của
+        chính người duyệt (phải là assignee của việc cổng), ghi audit người duyệt + thời điểm + kênh xác nhận,
+        rồi tiếp tục run."""
+        work_code = run(lambda p: p.check_approvable(run_id, gate_no))     # sai người/lượt thì không làm phiền người dùng
+        try:
+            res = await ctx.elicit(f"Xác nhận DUYỆT Cổng {gate_no} của đầu mục {work_code}? "
+                                   f"Chỉ chọn Accept nếu bạn là người duyệt và đã xem xét kết quả.", response_type=bool)
+        except Exception:                                                   # client không hỗ trợ elicitation
+            res = None
+        if res is None:
+            if not user_confirmation:
+                raise ToolError("Client không hỗ trợ elicitation: cần tham số user_confirmation chứa câu xác nhận "
+                                f"nguyên văn của người duyệt, nêu rõ mã {work_code} và 'cổng {gate_no}'")
+            return run(lambda p: p.approve_gate(run_id, gate_no, user_confirmation).model_dump(mode="json"))
+        if res.action != "accept" or getattr(res, "data", None) is not True:
+            raise ToolError("Người dùng từ chối hoặc hủy việc duyệt cổng; không thay đổi gì")
+        text = f"[elicitation] Người duyệt xác nhận duyệt Cổng {gate_no} của {work_code}"
+        return run(lambda p: p.approve_gate(run_id, gate_no, text, via="elicitation").model_dump(mode="json"))
 
     return mcp
 

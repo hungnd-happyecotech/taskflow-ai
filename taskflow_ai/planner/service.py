@@ -20,11 +20,13 @@ import unicodedata
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Callable, Protocol
 
 from pydantic import TypeAdapter, ValidationError
 
 from taskflow_ai.client import AmbiguousWriteError, HrmClient, HrmError, ReadOnlyClient
+from taskflow_ai.docx import DocMeta, render_docx
 
 from .models import (GATE_RE, ContentSection, Issue, Plan, PlanStep, Run, RunView, StepState,
                      compute_hash)
@@ -64,13 +66,25 @@ def _slug(s: str) -> str:
     return re.sub(r"[^a-zA-Z0-9]+", "-", s).strip("-").lower()[:40] or "noi-dung"
 
 
-def render_markdown(work_code: str, task_code: str | None, ps: PlanStep, st: StepState) -> tuple[str, bytes, str]:
-    """Renderer mặc định (P1). P2 thay bằng docx qua tham số ``renderer``."""
-    fname = f"{task_code or ps.step_id}-{_slug(ps.name)}-v{st.content_rev}.md"
-    lines = [f"# {ps.name}", "", f"- Mã đầu mục: {work_code}", f"- Việc: {task_code or ps.step_id}", ""]
-    for s in st.content:
-        lines += [f"## {s.heading}", "", s.text, ""]
-    return fname, "\n".join(lines).encode(), "text/markdown"
+DOCX_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+_VERSIONED = re.compile(r"^(?P<prefix>.*)-v\d+-[0-9a-f]{8}\.docx$")
+
+
+def render_docx_file(work_code: str, task_code: str | None, ps: PlanStep, st: StepState,
+                     meta: dict | None = None) -> tuple[str, bytes, str]:
+    """Renderer mặc định: ``<mã việc>-<slug>-v<rev>-<hash8>.docx``. Tên chứa hash nội dung nên
+    cùng tên = cùng nội dung (dùng để bỏ qua upload trùng / đối soát sau timeout)."""
+    meta = meta or {}
+    fname = f"{task_code or ps.step_id}-{_slug(ps.name)}-v{st.content_rev}-{(st.content_hash or '0' * 8)[:8]}.docx"
+    data = render_docx(DocMeta(work_code=work_code, task_code=task_code, step_name=ps.name,
+                               assignee=meta.get("assignee", ps.assignee_id), date=meta.get("date"),
+                               gate_status=meta.get("gate_status", "")), st.content)
+    return fname, data, DOCX_TYPE
+
+
+def _summary(work_code: str, ps: PlanStep, st: StepState, fname: str) -> str:
+    heads = "; ".join(s.heading for s in st.content)
+    return f"[{work_code}] {ps.name} — biên bản {fname} (v{st.content_rev}). Mục: {heads}"[:1000]
 
 
 def _is_complete(task: dict) -> bool:
@@ -92,9 +106,13 @@ class _Ctx:
 class Planner:
     def __init__(self, store: Store, client: HrmClient, *, creator: TaskCreator | None = None,
                  complete_status_id: str | None = None, clock: Callable[[], float] = time.time,
-                 renderer: Callable = render_markdown, lease_ttl: float = 120.0):
+                 renderer: Callable = render_docx_file, lease_ttl: float = 120.0,
+                 result_writer: Callable[[str, str], Any] | None = None):
+        """``result_writer(task_id, summary)``: tuỳ chọn, ghi tóm tắt vào Result/Description của task.
+        Chưa có endpoint riêng an toàn (PUT /task/update ghi đè cả TaskModel) nên mặc định tắt."""
         self.store = store
         self.client = client
+        self.result_writer = result_writer
         self._creator: TaskCreator = creator or DirectTaskCreator(client)
         self.complete_status_id = complete_status_id
         self.clock = clock
@@ -181,6 +199,10 @@ class Planner:
             raise PlannerError("Kế hoạch có lỗi: " + "; ".join(f"{i.code}: {i.message}" for i in plan.errors))
         if self.store.run_by_work_code(plan.work_code):
             raise PlannerError(f"{plan.work_code} đã có run (1 run / mã đầu mục); dùng plan_resume")
+        cur = self._template_version(self.client, plan)
+        if plan.template_version is not None and cur is not None and cur != plan.template_version:
+            raise PlannerError(f"Mẫu {plan.template_id} đã đổi version {plan.template_version} → {cur} "
+                               f"từ lúc preview; preview lại (version thay đổi)")
         run = Run(run_id=f"run_{uuid.uuid4().hex[:12]}", work_code=plan.work_code, request_id=request_id,
                   owner_user_id=self.actor, plan_id=plan.plan_id)
         steps = {s.step_id: StepState(step_id=s.step_id, external=bool(s.assignee_id and s.assignee_id != self.actor))
@@ -194,13 +216,39 @@ class Planner:
             self._advance(ctx)
         return self._view(ctx)
 
-    def resume(self, run_id: str, dry_run: bool = False) -> RunView:
+    def resume(self, run_id: str, dry_run: bool = False, accept_template_version: int | None = None) -> RunView:
         ctx = self._load(run_id, dry_run)
         with self._locked(ctx):
             if not dry_run:
                 ctx = self._load(run_id, False)
+                if accept_template_version is not None:
+                    self._accept_template(ctx, accept_template_version)
             self._advance(ctx)
         return self._view(ctx)
+
+    # =============================================================== template đổi version
+    @staticmethod
+    def _template_version(client: Any, plan: Plan) -> int | None:
+        return (client.template_get_by_id(plan.template_id) or {}).get("version")
+
+    def _template_drift(self, ctx: _Ctx) -> tuple[int, int] | None:
+        base = ctx.run.accepted_template_version or ctx.plan.template_version
+        if base is None:
+            return None
+        cur = self._template_version(ctx.client, ctx.plan)
+        return (base, cur) if cur is not None and cur != base else None
+
+    def _accept_template(self, ctx: _Ctx, version: int) -> None:
+        drift = self._template_drift(ctx)
+        if not drift:
+            return
+        if version != drift[1]:
+            raise PlannerError(f"accept_template_version={version} không khớp version hiện tại của mẫu "
+                               f"({drift[1]}); xem lại thay đổi của mẫu rồi xác nhận đúng version")
+        ctx.run.accepted_template_version = version
+        self._save_run(ctx)
+        self._event(ctx, "template_drift_accepted", {"from_version": drift[0], "to_version": version,
+                                                      "template_id": ctx.plan.template_id})
 
     def status(self, run_id: str) -> RunView:
         return self._view(self._load(run_id, False))
@@ -231,13 +279,13 @@ class Planner:
         return self._view(ctx)
 
     # =============================================================== duyệt cổng
-    def approve_gate(self, run_id: str, gate_no: int, user_confirmation: str) -> RunView:
+    def check_approvable(self, run_id: str, gate_no: int) -> str:
+        """Kiểm điều kiện duyệt (lượt cổng, người duyệt) TRƯỚC khi hỏi người dùng; trả mã đầu mục."""
         ctx = self._load(run_id, False)
-        wc = ctx.run.work_code
-        t = (user_confirmation or "").lower()
-        if len(t) < 10 or wc.lower() not in t or not re.search(rf"(?:cổng|cong|gate)\s*{gate_no}\b", t):
-            self._event(ctx, "gate_approve_rejected", {"gate_no": gate_no, "reason": "thiếu xác nhận tường minh"})
-            raise PlannerError(f"Cần xác nhận tường minh của người dùng, nêu rõ mã {wc} và 'cổng {gate_no}'")
+        self._approve_checks(ctx, gate_no)
+        return ctx.run.work_code
+
+    def _approve_checks(self, ctx: _Ctx, gate_no: int) -> tuple[StepState, str | None]:
         sid = ctx.plan.gates.get(gate_no)
         st = ctx.steps.get(sid) if sid else None
         if not st or st.op_state != "CREATED" or gate_no != ctx.run.gates_passed + 1:
@@ -247,9 +295,20 @@ class Planner:
             raise PlannerError(f"Cổng {gate_no} chỉ người duyệt {approver} được duyệt (bằng token của chính họ)")
         if not self.complete_status_id:
             raise PlannerError("Chưa cấu hình HRM_COMPLETE_STATUS_ID (status IsComplete)")
+        return st, approver
+
+    def approve_gate(self, run_id: str, gate_no: int, user_confirmation: str, *,
+                     via: str = "confirmation_text") -> RunView:
+        ctx = self._load(run_id, False)
+        wc = ctx.run.work_code
+        t = (user_confirmation or "").lower()
+        if len(t) < 10 or wc.lower() not in t or not re.search(rf"(?:cổng|cong|gate)\s*{gate_no}\b", t):
+            self._event(ctx, "gate_approve_rejected", {"gate_no": gate_no, "reason": "thiếu xác nhận tường minh"})
+            raise PlannerError(f"Cần xác nhận tường minh của người dùng, nêu rõ mã {wc} và 'cổng {gate_no}'")
+        st, approver = self._approve_checks(ctx, gate_no)
         with self._locked(ctx):
             ctx = self._load(run_id, False)
-            self._event(ctx, "gate_approve_requested", {"gate_no": gate_no, "task_id": st.task_id,
+            self._event(ctx, "gate_approve_requested", {"gate_no": gate_no, "task_id": st.task_id, "via": via,
                                                         "user_confirmation": user_confirmation})
             try:
                 self.client.task_update_status(st.task_id, self.complete_status_id)
@@ -260,8 +319,11 @@ class Planner:
             if not _is_complete(task):
                 self._fail(ctx, f"Cổng {gate_no}: HRM không xác nhận trạng thái hoàn thành")
                 return self._view(ctx)
-            self._event(ctx, "gate_approved", {"gate_no": gate_no, "task_id": st.task_id, "approver": approver,
-                                               "user_confirmation": user_confirmation})
+            now = self.clock()
+            self._event(ctx, "gate_approved", {
+                "gate_no": gate_no, "task_id": st.task_id, "approver": approver, "via": via,
+                "approved_at": datetime.fromtimestamp(now, timezone.utc).isoformat(),
+                "user_confirmation": user_confirmation})
             self._advance(ctx)
         return self._view(ctx)
 
@@ -273,6 +335,16 @@ class Planner:
 
     def _advance_inner(self, ctx: _Ctx) -> None:
         ctx.run.last_error = None
+        drift = self._template_drift(ctx)
+        if drift:
+            reason = (f"Mẫu {ctx.plan.template_id} đổi version {drift[0]} → {drift[1]} giữa chừng; dừng tạo việc mới. "
+                      f"Xem lại mẫu rồi gọi plan_resume với accept_template_version={drift[1]} để tiếp tục")
+            self._set_state(ctx, "BLOCKED_TEMPLATE_CHANGED", reason)
+            data = {"template_id": ctx.plan.template_id, "from_version": drift[0], "to_version": drift[1]}
+            if not ctx.dry and not any(e["kind"] == "template_drift" and e["data"] == data
+                                       for e in self.store.events(ctx.run.run_id)):
+                self._event(ctx, "template_drift", data)
+            return
         n_roots = 1 + max(s.root_index for s in ctx.plan.steps)
         while True:
             block = self._blocking(ctx)
@@ -390,18 +462,45 @@ class Planner:
         if ctx.dry:
             ctx.actions.append({"action": "publish_content", "step_id": ps.step_id})
             return
-        fname, data, ctype = self.renderer(ctx.plan.work_code, st.task_code, ps, st)
+        fname, data, ctype = self.renderer(ctx.plan.work_code, st.task_code, ps, st, self._doc_meta(ctx, ps))
+        by_name = lambda lst: next((a for a in lst if a.get("fileName") == fname), None)   # noqa: E731
         existing = self.client.attachment_get_by_entity(ENTITY_TASK, st.task_id, GROUP_RESULT)
-        att = next((a for a in existing if a.get("fileName") == fname), None)
-        if not att:
-            for old in existing:
-                if old.get("id") == st.attachment_id:
-                    self.client.attachment_delete(old["id"])
-            att = self.client.attachment_create(ENTITY_TASK, st.task_id, GROUP_RESULT, fname, data, ctype)
+        att, reused = by_name(existing), True
+        if not att:                                    # tên chứa hash nội dung: khác tên = khác nội dung
+            reused = False
+            try:
+                att = self.client.attachment_create(ENTITY_TASK, st.task_id, GROUP_RESULT, fname, data, ctype)
+            except AmbiguousWriteError:                # timeout sau commit: đối soát, không tạo lại
+                existing = self.client.attachment_get_by_entity(ENTITY_TASK, st.task_id, GROUP_RESULT)
+                att = by_name(existing)
+                if not att:
+                    raise
+                reused = True
+        # Dọn bản cũ SAU khi bản mới đã chắc chắn tồn tại (crash giữa chừng chỉ để lại bản thừa, resume sẽ dọn).
+        # Chỉ xoá file do planner tạo (cùng tiền tố tên) hoặc file đang được theo dõi; không đụng file lạ.
+        m = _VERSIONED.match(fname)
+        for old in existing:
+            if old.get("id") == att["id"]:
+                continue
+            ours = old.get("id") == st.attachment_id or bool(
+                m and re.fullmatch(rf"{re.escape(m['prefix'])}-v\d+-[0-9a-f]{{8}}\.docx", old.get("fileName") or ""))
+            if ours:
+                self.client.attachment_delete(old["id"])
         st.attachment_id, st.published_hash = att["id"], st.content_hash
         self._save_step(ctx, st)
-        self._event(ctx, "content_published", {"step_id": ps.step_id, "attachment_id": att["id"], "file": fname})
+        self._event(ctx, "content_published", {"step_id": ps.step_id, "attachment_id": att["id"], "file": fname,
+                                               "reused": reused})
         ctx.actions.append({"action": "publish_content", "step_id": ps.step_id, "attachment_id": att["id"]})
+        if self.result_writer:
+            try:
+                self.result_writer(st.task_id, _summary(ctx.plan.work_code, ps, st, fname))
+            except HrmError as e:                      # tóm tắt chỉ là phụ; file đã đăng thành công
+                self._event(ctx, "result_summary_failed", {"step_id": ps.step_id, "message": str(e)})
+
+    def _doc_meta(self, ctx: _Ctx, ps: PlanStep) -> dict:
+        gates = "; ".join(f"Cổng {g}: " + ("đã duyệt" if g <= ctx.run.gates_passed else "chờ duyệt")
+                          for g in sorted(ctx.plan.gates))
+        return {"assignee": ps.assignee_id, "date": (ps.due or ps.start or "")[:10], "gate_status": gates}
 
     def _finalize(self, ctx: _Ctx) -> None:
         if ctx.run.state != "PUBLISH_ALL":
