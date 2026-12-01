@@ -12,7 +12,7 @@
       "type": "string",
       "title": "Địa chỉ HRM",
       "description": "URL gốc của HRM/TaskFlow API.",
-      "default": "https://dev-task.happyecotech.com"
+      "default": "https://task.happyecotech.com"
     },
     "hrm_identity": {
       "type": "string",

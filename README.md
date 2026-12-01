@@ -33,7 +33,7 @@ Yêu cầu: Claude Code ≥ 2.1.275, [uv](https://docs.astral.sh/uv/getting-star
 
    | Tùy chọn | Mặc định | Ghi chú |
    |---|---|---|
-   | Địa chỉ HRM | `https://dev-task.happyecotech.com` | |
+   | Địa chỉ HRM | `https://task.happyecotech.com` | |
    | Tenant (identity) | `ecotech` | Tên tenant, không phải tên đăng nhập |
    | Refresh token HRM | (trống) | **Bắt buộc lần đầu**, lưu trong keychain; xem "Lấy refresh token" |
    | Id trạng thái Hoàn thành | `d5785f50-…` | Trạng thái IsComplete của tenant ecotech |
