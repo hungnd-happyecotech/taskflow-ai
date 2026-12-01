@@ -26,7 +26,9 @@ Yêu cầu: Claude Code ≥ 2.1.275, [uv](https://docs.astral.sh/uv/getting-star
    ```
    Hoặc từ terminal: `claude plugin marketplace add hungnd-happyecotech/taskflow-ai` rồi
    `claude plugin install taskflow-ai@happyecotech`.
-2. Nhập cấu hình khi được hỏi (sửa lại sau: `/plugin` → taskflow-ai → Configure, hoặc `claude plugin configure taskflow-ai`):
+2. Nhập cấu hình: chạy `/plugin configure taskflow-ai@happyecotech` trong Claude Code (sửa lại sau cũng bằng lệnh
+   này). Cài từ terminal có thể truyền luôn: `claude plugin install taskflow-ai@happyecotech --config hrm_identity=ecotech`.
+   Lưu ý: các giá trị mặc định dưới đây chỉ là gợi ý, phải bấm lưu một lần thì mới được dùng.
 
    | Tùy chọn | Mặc định | Ghi chú |
    |---|---|---|
