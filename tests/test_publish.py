@@ -144,54 +144,39 @@ def test_gate_audit_records_approver_time_and_channel(fake, db):
     assert ev["data"]["via"] == "confirmation_text"
 
 
-# ------------------------------------------------------------------ template đổi version
-def test_start_refuses_when_template_changed_since_preview(fake, db):
+# ------------------------------------------------------------------ mẫu đổi sau preview/start: KHÔNG ảnh hưởng (snapshot)
+def test_start_ignores_template_changes_since_preview(fake, db):
     p = planner_for(fake, db)
     plan = p.preview(WORK, "tpl-1", "2026-12-01")
+    n = fake.template_calls()
     fake.template_version = 4
-    with pytest.raises(PlannerError, match="version"):
-        p.start(plan.plan_id, plan.plan_hash, request_id="req-1")
-    assert fake.write_count() == 0
+    run = p.start(plan.plan_id, plan.plan_hash, request_id="req-1")
+    assert run.state == "WAIT_GATE_1" and fake.template_calls() == n   # không đọc lại mẫu
 
 
-def test_resume_blocks_new_stages_when_template_bumped_midway(fake, db):
+def test_resume_continues_when_template_bumped_midway(fake, db):
     p, _, run = started(fake, db)
+    n = fake.template_calls()
     fake.template_version = 4
     fake.complete(task_by_step(fake, "d1g")["id"], by="u-lead")
     out = p.resume(run.run_id)
-    assert out.state == "BLOCKED_TEMPLATE_CHANGED"
-    assert "3" in out.wait_reason and "4" in out.wait_reason
-    assert created_steps(fake) == ["d1", "d1a", "d1g"]            # không tạo giai đoạn 2
-    assert [e for e in p.store.events(run.run_id) if e["kind"] == "template_drift"]
-    assert p.resume(run.run_id).state == "BLOCKED_TEMPLATE_CHANGED"   # vẫn chặn, không tự thoát
+    assert out.state == "WAIT_EXTERNAL" and fake.template_calls() == n   # đi tiếp, tạo giai đoạn 2
+    assert not [e for e in p.store.events(run.run_id) if e["kind"].startswith("template_drift")]
 
 
-def test_dry_run_resume_reports_drift_without_writing(fake, db):
+def test_dry_run_resume_does_not_touch_template_or_write(fake, db):
     p, _, run = started(fake, db)
     fake.template_version = 4
-    n = fake.write_count()
+    n, calls = fake.write_count(), fake.template_calls()
     out = p.resume(run.run_id, dry_run=True)
-    assert out.state == "BLOCKED_TEMPLATE_CHANGED" and fake.write_count() == n
+    assert out.state == "WAIT_GATE_1" and fake.write_count() == n and fake.template_calls() == calls
     assert p.status(run.run_id).state == "WAIT_GATE_1"            # không ghi SQLite
 
 
-def test_user_can_explicitly_accept_new_template_version_and_continue(fake, db):
-    p, _, run = started(fake, db)
-    fake.template_version = 4
-    fake.complete(task_by_step(fake, "d1g")["id"], by="u-lead")
-    p.resume(run.run_id)
-    with pytest.raises(PlannerError, match="version"):
-        p.resume(run.run_id, accept_template_version=5)           # phải khớp version hiện tại
-    out = p.resume(run.run_id, accept_template_version=4)
-    assert out.state == "WAIT_EXTERNAL"                            # đi tiếp, tạo giai đoạn 2
-    ev = [e for e in p.store.events(run.run_id) if e["kind"] == "template_drift_accepted"]
-    assert len(ev) == 1 and ev[0]["actor"] == "u-dev" and ev[0]["data"]["to_version"] == 4
-
-
-def test_gate_can_still_be_approved_while_blocked(fake, db):
+def test_gate_approval_unaffected_by_template_change(fake, db):
     p, _, run = started(fake, db)
     fake.template_version = 4
     lead = planner_for(fake, db, "u-lead")
-    out = lead.approve_gate(run.run_id, 1, GOOD)                  # duyệt không bị chặn; run vẫn dừng
+    out = lead.approve_gate(run.run_id, 1, GOOD)
     assert fake.write_count("/api/task/update-status") == 1
-    assert out.state == "BLOCKED_TEMPLATE_CHANGED"
+    assert out.state == "WAIT_EXTERNAL"

@@ -103,57 +103,45 @@ def test_r04_env_flag_enables_text_confirmation(fake, db, monkeypatch):
     assert elicit_call(s, {"run_id": run.run_id, "gate_no": 1, "user_confirmation": CONFIRM}, None)["gates_passed"] == 1
 
 
-# ---------------------------------------------------------------- R08
-def test_r08_template_content_edit_without_version_bump_is_detected(fake, db):
+# ---------------------------------------------------------------- R08 (mô hình snapshot: mẫu đổi ⇒ không ảnh hưởng)
+def test_r08_template_content_edit_after_start_is_ignored(fake, db):
     p, _, run = started(fake, db)
     fake.template_description = "Đã sửa nội dung mẫu, version không đổi"
     run = p.resume(run.run_id)
-    assert run.state == "BLOCKED_TEMPLATE_CHANGED"
+    assert run.state == "WAIT_GATE_1"
 
 
-def test_r08_start_refuses_when_template_content_changed_since_preview_without_version_bump(fake, db):
+def test_r08_start_uses_snapshot_even_if_template_content_changed_since_preview(fake, db):
     p = planner_for(fake, db)
     plan = p.preview(WORK, "tpl-1", "2026-12-01")
     fake.template_description = "sửa lén"
-    with pytest.raises(PlannerError, match="đã đổi"):
-        p.start(plan.plan_id, plan.plan_hash, request_id="r1")
+    assert p.start(plan.plan_id, plan.plan_hash, request_id="r1").state == "WAIT_GATE_1"
 
 
-def test_r08_accept_rebuilds_snapshot_for_uncreated_steps_and_keeps_created_ones(fake, db):
+def test_r08_later_stages_are_created_from_the_snapshot_not_the_current_template(fake, db):
     p, plan0, run = started(fake, db)
-    d1_task = task_by_step(fake, "d1")["id"]
     fake.template_version = 4
     for it in fake.preview_items:
         if it["templateDetailId"] == "d2":
             it["title"] = "Việc 2: Phát triển (bản mới)"
         if it["templateDetailId"] == "d1":
-            it["title"] = "Việc 1 ĐÃ đổi tên trong mẫu"        # đã tạo rồi ⇒ giữ snapshot cũ
-    assert p.resume(run.run_id).state == "BLOCKED_TEMPLATE_CHANGED"
-    run = p.resume(run.run_id, accept_template_version=4)
-    names = {s["step_id"]: s["name"] for s in run.steps}
-    assert names["d2"] == "Việc 2: Phát triển (bản mới)" and names["d1"] == "Việc 1: Phân tích"
+            it["title"] = "Việc 1 ĐÃ đổi tên trong mẫu"
     fake.complete(task_by_step(fake, "d1g")["id"], by="u-lead")
-    p.resume(run.run_id)
-    assert task_by_step(fake, "d2")["title"] == f"Việc 2: Phát triển (bản mới) - {WORK} - Đầu mục"
-    assert task_by_step(fake, "d1")["id"] == d1_task and task_by_step(fake, "d1")["title"] == f"Việc 1: Phân tích - {WORK} - Đầu mục"
+    run = p.resume(run.run_id)
+    names = {s["step_id"]: s["name"] for s in run.steps}
+    assert names["d2"] == "Việc 2: Phát triển" and names["d1"] == "Việc 1: Phân tích"
+    assert task_by_step(fake, "d2")["title"] == f"Việc 2: Phát triển - {WORK} - Đầu mục"
 
 
-def test_r08_accept_refuses_new_snapshot_with_invalid_assignee(fake, db):
-    p, _, run = started(fake, db)
-    fake.template_version = 4
+def test_r08_invalid_assignee_in_template_blocks_preview_start(fake, db):
     for it in fake.preview_items:
         if it["templateDetailId"] == "d2":
             it["assigneeId"], it["assigneeName"] = "u-gone", None       # HRM không resolve được người này
-    p.resume(run.run_id)
-    with pytest.raises(PlannerError, match="ASSIGNEE_INVALID"):
-        p.resume(run.run_id, accept_template_version=4)
-
-
-def test_r08_preview_flags_unresolvable_assignee(fake, db):
-    fake.preview_items[0]["assigneeName"] = None
-    plan = planner_for(fake, db).preview(WORK, "tpl-1", "2026-12-01")
+    p = planner_for(fake, db)
+    plan = p.preview(WORK, "tpl-1", "2026-12-01")
     assert "ASSIGNEE_INVALID" in {i.code for i in plan.errors}
-
+    with pytest.raises(PlannerError, match="ASSIGNEE_INVALID"):
+        p.start(plan.plan_id, plan.plan_hash, request_id="r1")
 
 # ---------------------------------------------------------------- R09
 def test_r09_redact_masks_bearer_tokens_passwords_and_truncates():

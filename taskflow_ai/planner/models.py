@@ -49,9 +49,15 @@ class Plan(BaseModel):
     plan_id: str
     plan_hash: str
     work_code: str
-    template_id: str
+    template_id: str | None = None    # chỉ có khi snapshot dựng từ mẫu HRM (đường cũ); chỉ để truy vết
     template_version: int | None = None
-    template_fingerprint: str | None = None   # hash nội dung mẫu (R08), không chỉ số version
+    # Bản chụp định nghĩa quy trình (nguồn sự thật DUY NHẤT sau plan_start; không bao giờ đọc lại mẫu/file)
+    definition: dict | None = None
+    definition_sha256: str | None = None
+    definition_version: str | None = None
+    definition_source: str | None = None      # "file" | "template"
+    definition_path: str | None = None
+    title_format: str = "{name} - {work_code} - {root_title}"
     apply_date: str
     parent_task_id: str | None = None
     parent_title: str | None = None   # tên task đầu mục (công việc gốc): tiền tố tên các việc cha được tạo
@@ -104,8 +110,7 @@ class Run(BaseModel):
     last_error: str | None = None
     next_root: int = 0
     gates_passed: int = 0
-    accepted_template_version: int | None = None   # người dùng đã chấp nhận mẫu đổi version
-    accepted_template_fingerprint: str | None = None   # …và nội dung mẫu tương ứng (R08)
+    key_ns: str = ""                  # tiền tố khóa idempotency: rỗng cho run đầu của mã, run_id cho các run sau
 
 
 class RunView(BaseModel):
@@ -119,3 +124,5 @@ class RunView(BaseModel):
     steps: list[dict] = Field(default_factory=list)
     pending_content: list[str] = Field(default_factory=list)
     actions: list[dict] = Field(default_factory=list)
+    created_tasks: list[dict] = Field(default_factory=list)   # plan_cancel: việc đã tạo trên HRM (không bị xóa)
+    notes: list[str] = Field(default_factory=list)

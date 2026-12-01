@@ -10,11 +10,14 @@ from pathlib import Path
 
 from .models import Plan, Run, StepState
 
+FINISHED_STATES = ("DONE", "CANCELLED")
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS plans(plan_id TEXT PRIMARY KEY, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS runs(
-  run_id TEXT PRIMARY KEY, work_code TEXT UNIQUE NOT NULL, request_id TEXT UNIQUE NOT NULL,
-  lease_owner TEXT, lease_until REAL, data TEXT NOT NULL);
+  run_id TEXT PRIMARY KEY, work_code TEXT NOT NULL, request_id TEXT UNIQUE NOT NULL,
+  lease_owner TEXT, lease_until REAL, data TEXT NOT NULL, finished INTEGER NOT NULL DEFAULT 0);
+CREATE UNIQUE INDEX IF NOT EXISTS runs_active_work_code ON runs(work_code) WHERE finished = 0;
 CREATE TABLE IF NOT EXISTS steps(run_id TEXT NOT NULL, step_id TEXT NOT NULL, data TEXT NOT NULL,
   PRIMARY KEY(run_id, step_id));
 CREATE TABLE IF NOT EXISTS events(
@@ -35,7 +38,32 @@ class Store:
         self._lock = threading.RLock()
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("PRAGMA busy_timeout=30000")
+        self._migrate_runs()
         self._db.executescript(SCHEMA)
+
+    # work_code duy nhất chỉ với run CHƯA kết thúc (DONE/CANCELLED được tạo run mới cùng mã) ------------------
+    def _backfill_finished(self) -> None:
+        for rid, data in self._db.execute("SELECT run_id, data FROM runs").fetchall():
+            if json.loads(data).get("state") in FINISHED_STATES:
+                self._db.execute("UPDATE runs SET finished=1 WHERE run_id=?", (rid,))
+
+    def _migrate_runs(self) -> None:
+        """DB tạo bằng schema cũ (``work_code UNIQUE``, chưa có cột ``finished``): dựng lại bảng runs trong MỘT transaction
+        (lỗi ⇒ ROLLBACK, DB cũ còn nguyên). Idempotent: DB mới/đã migrate thì không làm gì."""
+        row = self._db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='runs'").fetchone()
+        if not row or "finished" in row[0]:
+            return
+        with self.tx():
+            self._db.execute("ALTER TABLE runs RENAME TO runs_old")
+            self._db.execute(
+                "CREATE TABLE runs(run_id TEXT PRIMARY KEY, work_code TEXT NOT NULL, request_id TEXT UNIQUE NOT NULL, "
+                "lease_owner TEXT, lease_until REAL, data TEXT NOT NULL, finished INTEGER NOT NULL DEFAULT 0)")
+            self._db.execute("INSERT INTO runs(run_id,work_code,request_id,lease_owner,lease_until,data) "
+                             "SELECT run_id,work_code,request_id,lease_owner,lease_until,data FROM runs_old")
+            self._db.execute("DROP TABLE runs_old")
+            self._backfill_finished()
+            self._db.execute("CREATE UNIQUE INDEX IF NOT EXISTS runs_active_work_code ON runs(work_code) "
+                             "WHERE finished = 0")
 
     @contextmanager
     def tx(self):
@@ -60,14 +88,16 @@ class Store:
     # runs --------------------------------------------------------------
     def insert_run(self, run: Run, steps: list[StepState]) -> None:
         with self.tx():
-            self._db.execute("INSERT INTO runs(run_id,work_code,request_id,data) VALUES(?,?,?,?)",
-                             (run.run_id, run.work_code, run.request_id, run.model_dump_json()))
+            self._db.execute("INSERT INTO runs(run_id,work_code,request_id,data,finished) VALUES(?,?,?,?,?)",
+                             (run.run_id, run.work_code, run.request_id, run.model_dump_json(),
+                              int(run.state in FINISHED_STATES)))
             for s in steps:
                 self._db.execute("INSERT INTO steps VALUES(?,?,?)", (run.run_id, s.step_id, s.model_dump_json()))
 
     def save_run(self, run: Run) -> None:
         with self._lock:
-            self._db.execute("UPDATE runs SET data=? WHERE run_id=?", (run.model_dump_json(), run.run_id))
+            self._db.execute("UPDATE runs SET data=?, finished=? WHERE run_id=?",
+                             (run.model_dump_json(), int(run.state in FINISHED_STATES), run.run_id))
 
     def _run(self, where: str, arg: str) -> Run | None:
         r = self._db.execute(f"SELECT data FROM runs WHERE {where}=?", (arg,)).fetchone()
@@ -77,7 +107,13 @@ class Store:
         return self._run("run_id", run_id)
 
     def run_by_work_code(self, work_code: str) -> Run | None:
-        return self._run("work_code", work_code)
+        """Run CHƯA kết thúc của mã đầu mục (tối đa 1: ràng buộc unique một phần)."""
+        r = self._db.execute("SELECT data FROM runs WHERE work_code=? AND finished=0", (work_code,)).fetchone()
+        return Run.model_validate_json(r[0]) if r else None
+
+    def count_runs(self, work_code: str) -> int:
+        """Số run (kể cả đã DONE/CANCELLED) của mã đầu mục."""
+        return self._db.execute("SELECT COUNT(*) FROM runs WHERE work_code=?", (work_code,)).fetchone()[0]
 
     def run_by_request_id(self, request_id: str) -> Run | None:
         return self._run("request_id", request_id)

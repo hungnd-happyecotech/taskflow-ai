@@ -75,6 +75,7 @@ class FakeHrm:
         self.faults: list[Callable[[httpx.Request], httpx.Response | None]] = []
         self.drop_after_commit: set[str] = set()   # path -> commit rồi ném timeout
         self.template_version = 3
+        self.template_gone = False                  # True ⇒ endpoint mẫu trả 404 (T1: mẫu bị xóa sau plan_start)
         self.template_description = "Mẫu chuẩn"    # sửa mà KHÔNG bump version ⇒ test drift theo nội dung
         self.blobs: dict[str, bytes] = {}
         self.statuses: dict[str, dict] = dict(STATUSES)   # ghi đè được (test GUID thật)
@@ -132,6 +133,9 @@ class FakeHrm:
     def tasks_with_tag(self, marker: str) -> list[dict]:
         return [t for t in self.tasks.values() if marker in (t.get("tags") or "").split(",")]
 
+    def template_calls(self) -> int:
+        return len([c for c in self.calls if c[1].startswith("/api/task-template")])
+
     def write_count(self, path: str | None = None) -> int:
         return len([w for w in self.writes if path is None or w[0] == path])
 
@@ -163,6 +167,8 @@ class FakeHrm:
         user = self.user_of(req)
         if user is None or (self.valid_tokens is not None and f"tok-{user}" not in self.valid_tokens):
             return httpx.Response(401, json={"isSuccess": False, "message": "unauthorized"})
+        if self.template_gone and path.startswith("/api/task-template"):   # mẫu bị xóa/đổi: mọi endpoint mẫu 404
+            return httpx.Response(404, json={"isSuccess": False, "message": "template not found"})
         is_write = any(path.startswith(w) for w in WRITE_PATHS)
         resp = self.route(req, path, user)
         if is_write:

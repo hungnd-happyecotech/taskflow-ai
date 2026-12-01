@@ -23,7 +23,8 @@ from .planner import Planner, PlannerError, Store
 
 WorkCode = Annotated[str, Field(pattern=r"^[A-Za-z0-9._-]{1,64}$", description="Mã đầu mục HRM, vd DA001-507")]
 RunId = Annotated[str, Field(pattern=r"^run_[0-9a-f]{12}$", description="run_id do plan_start trả về")]
-StepId = Annotated[str, Field(min_length=1, max_length=64, description="step_id trong kế hoạch (templateDetailId)")]
+StepId = Annotated[str, Field(min_length=1, max_length=64, description="key của bước trong file định nghĩa (step_id)")]
+UserConfirmation = Annotated[str | None, Field(max_length=1000, description="CHỈ dùng khi client không hỗ trợ elicitation VÀ server bật ALLOW_TEXT_CONFIRMATION: câu xác nhận NGUYÊN VĂN của người dùng, nêu rõ mã đầu mục (và phần được nêu trong mô tả tool); câu có phủ định bị từ chối")]
 
 
 class Section(BaseModel):
@@ -51,11 +52,14 @@ def create_server(planner_factory: Callable[[], Planner] = planner_from_env,
     allow_text = env_flag(os.environ.get("ALLOW_TEXT_CONFIRMATION")) if allow_text_confirmation is None \
         else allow_text_confirmation
     mcp = FastMCP("taskflow-ai", instructions=(
-        "AI Task Planner cho HRM/TaskFlow. Quy trình: plan_preview → (xem issues) → plan_start (nháp, chưa ghi HRM) → "
-        "soạn/sửa kế hoạch bằng plan_submit_content → người dùng chốt → plan_confirm tạo việc 1 + việc con rồi "
-        "DỪNG ở Cổng 1. Chỉ người duyệt thật được duyệt cổng: "
-        "hỏi người dùng và gọi plan_approve_gate kèm câu xác nhận nguyên văn của họ. Bạn (LLM) chỉ viết nội dung "
-        "qua plan_submit_content; cấu trúc việc do mẫu quyết định."))
+        "AI Task Planner cho HRM/TaskFlow. Quy trình do FILE ĐỊNH NGHĨA (JSON có version, skill taskflow-plan giữ) khai "
+        "báo; MCP chỉ thực thi bản chụp cố định của file. Luồng: plan_preview(definition_path) → (xem issues) → plan_start "
+        "(nháp, chưa ghi HRM) → soạn/sửa nội dung bằng plan_submit_content → người dùng chốt → plan_confirm tạo việc 1 + "
+        "việc con rồi DỪNG ở Cổng 1 → plan_approve_gate / plan_resume. Sau plan_start không đọc lại mẫu hay file. "
+        "Chỉ người duyệt thật được duyệt cổng: hỏi người dùng và gọi plan_approve_gate. Kẹt: plan_cancel (kết thúc run, "
+        "không xóa gì trên HRM) hoặc plan_adopt (gắn việc đã có vào bước chưa tạo); cả hai cần người dùng xác nhận. "
+        "plan_export_definition xuất mẫu HRM cũ thành file định nghĩa. Bạn (LLM) chỉ viết nội dung qua "
+        "plan_submit_content; cấu trúc việc do file định nghĩa quyết định."))
     lock = threading.Lock()
     holder: dict[str, Planner] = {}
 
@@ -79,12 +83,27 @@ def create_server(planner_factory: Callable[[], Planner] = planner_from_env,
 
     @mcp.tool(annotations=ro)
     def plan_preview(work_code: WorkCode,
-                     template_id: Annotated[str, Field(min_length=1, max_length=64, description="Id mẫu công việc (AppTaskTemplate)")],
-                     apply_date: Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$", description="Ngày áp dụng YYYY-MM-DD")]) -> dict:
-        """Lập kế hoạch (KHÔNG ghi HRM): đọc mẫu công việc + preview ngày/người nhận, tìm task đầu mục
-        `work_code`, trả plan_id, plan_hash, các bước (cha/con, hạn, người nhận), các cổng và danh sách `issues`.
-        Phải không còn issue mức error mới gọi được plan_start. Cấu trúc do mẫu quyết định, không tự bịa thêm việc."""
-        return run(lambda p: p.preview(work_code, template_id, apply_date).model_dump(mode="json"))
+                     apply_date: Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$", description="Ngày áp dụng YYYY-MM-DD (mốc tính ngày giờ từng việc)")],
+                     definition_path: Annotated[str | None, Field(min_length=1, max_length=1000, description="Đường dẫn file định nghĩa quy trình (JSON) trên máy chạy server")] = None,
+                     template_id: Annotated[str | None, Field(min_length=1, max_length=64, description="Đường cũ: id mẫu công việc HRM (được chuyển thành định nghĩa). ĐÚNG MỘT trong definition_path / template_id")] = None) -> dict:
+        """Lập kế hoạch (KHÔNG ghi HRM) từ ĐÚNG MỘT nguồn: file định nghĩa quy trình (`definition_path`, khuyến nghị) hoặc
+        mẫu HRM (`template_id`, đường cũ). Tìm task đầu mục `work_code`, tính ngày giờ = apply_date + day + time, trả
+        plan_id, plan_hash, snapshot định nghĩa (+ sha256), các bước (cha/con, hạn, người nhận, vai trò), các cổng và
+        danh sách `issues`. Phải không còn issue mức error mới gọi được plan_start. Cấu trúc do định nghĩa quyết định,
+        không tự bịa thêm việc."""
+        return run(lambda p: p.preview(work_code, template_id, apply_date, definition_path=definition_path)
+                   .model_dump(mode="json"))
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
+    def plan_export_definition(
+            template_id: Annotated[str, Field(min_length=1, max_length=64, description="Id mẫu công việc HRM (chỉ đọc)")],
+            out_path: Annotated[str, Field(min_length=1, max_length=1000, description="File JSON đích (ghi cục bộ, không ghi HRM)")],
+            apply_date: Annotated[str | None, Field(pattern=r"^\d{4}-\d{2}-\d{2}$", description="Mốc tính số ngày lệch (mặc định hôm nay)")] = None,
+            overwrite: Annotated[bool, Field(description="true = ghi đè file đã có")] = False) -> dict:
+        """Xuất mẫu công việc HRM thành file định nghĩa quy trình (chỉ ĐỌC HRM). Vai trò cổng/phê duyệt được SUY từ tên
+        việc chỉ ở bước này và liệt kê trong `warnings` để người dùng soát lại trước khi dùng; file kết quả dùng được ngay
+        với plan_preview(definition_path)."""
+        return run(lambda p: p.export_definition(template_id, out_path, apply_date, overwrite))
 
     @mcp.tool(annotations=rw)
     def plan_start(plan_id: Annotated[str, Field(min_length=1, max_length=64)],
@@ -124,13 +143,59 @@ def create_server(planner_factory: Callable[[], Planner] = planner_from_env,
 
     @mcp.tool(annotations=rw)
     def plan_resume(run_id: RunId,
-                    dry_run: Annotated[bool, Field(description="true = chỉ xem bước kế tiếp, không ghi")] = False,
-                    accept_template_version: Annotated[int | None, Field(ge=1, description="Chỉ khi run đang BLOCKED_TEMPLATE_CHANGED: version mới của mẫu mà NGƯỜI DÙNG đã xem và đồng ý tiếp tục")] = None,
-                    accept_template_fingerprint: Annotated[str | None, Field(min_length=8, max_length=64, description="Dùng thay accept_template_version khi mẫu KHÔNG có version (HRM không trả): mã vân tay nội dung mẫu (≥8 ký tự hex đầu) hiển thị trong wait_reason")] = None) -> dict:
-        """Đọc lại HRM và đưa run tiến tới điểm chờ kế tiếp (cổng chưa duyệt / việc của người khác chưa hoàn thành).
-        An toàn khi gọi lại nhiều lần và sau khi tiến trình bị chết: không tạo việc trùng. Không bao giờ tự đặt trạng thái cổng.
-        Nếu mẫu công việc đổi version giữa chừng, run dừng ở BLOCKED_TEMPLATE_CHANGED cho tới khi người dùng chấp nhận version mới."""
-        return run(lambda p: p.resume(run_id, dry_run, accept_template_version, accept_template_fingerprint).model_dump(mode="json"))
+                    dry_run: Annotated[bool, Field(description="true = chỉ xem bước kế tiếp, không ghi")] = False) -> dict:
+        """Đọc lại HRM (trạng thái việc/cổng) và đưa run tiến tới điểm chờ kế tiếp (cổng chưa duyệt / việc của người khác
+        chưa hoàn thành). An toàn khi gọi lại nhiều lần và sau khi tiến trình bị chết: không tạo việc trùng. Không bao giờ
+        tự đặt trạng thái cổng. Dùng bản chụp định nghĩa đã lưu lúc plan_start; không đọc lại mẫu hay file định nghĩa."""
+        return run(lambda p: p.resume(run_id, dry_run).model_dump(mode="json"))
+
+    async def confirm(ctx: Context, question: str, user_confirmation: str | None, what: str, work_code: str,
+                      hint: str) -> tuple[str, str]:
+        """Xác nhận tường minh như duyệt cổng: elicitation (client hiển thị cho người dùng); không có thì chỉ khi
+        ALLOW_TEXT_CONFIRMATION bật mới nhận câu chữ. Trả (câu xác nhận, kênh)."""
+        try:
+            res = await ctx.elicit(question, response_type=bool)
+        except Exception:                                                   # client không hỗ trợ elicitation
+            res = None
+        if res is None:
+            if not allow_text:
+                raise ToolError(f"Client cần hỗ trợ elicitation (MCP) để người dùng xác nhận {what} trực tiếp; xác nhận "
+                                f"bằng câu chữ đang tắt (ALLOW_TEXT_CONFIRMATION=false)")
+            if not user_confirmation:
+                raise ToolError(f"Client không hỗ trợ elicitation: cần tham số user_confirmation chứa câu xác nhận "
+                                f"nguyên văn của người dùng, nêu rõ mã {work_code} và {hint}")
+            return user_confirmation, "confirmation_text"
+        if res.action != "accept" or getattr(res, "data", None) is not True:
+            raise ToolError(f"Người dùng từ chối hoặc hủy {what}; không thay đổi gì")
+        return f"[elicitation] Người dùng xác nhận {what} của {work_code}", "elicitation"
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True))
+    async def plan_cancel(run_id: RunId, ctx: Context, user_confirmation: UserConfirmation = None) -> dict:
+        """KẾT THÚC run (state CANCELLED) khi kẹt/làm sai. KHÔNG xóa hay sửa gì trên HRM: trả `created_tasks` (các việc đã
+        tạo) để người dùng xử lý tay; mã đầu mục được dùng lại cho run mới. Cần người dùng xác nhận tường minh (elicitation;
+        dự phòng bằng câu chữ có mã đầu mục và từ 'hủy'). Chỉ chủ run. Không tự gọi."""
+        wc = run(lambda p: p.status(run_id).work_code)
+        text, via = await confirm(ctx, f"Xác nhận HỦY run của đầu mục {wc}? Việc đã tạo trên HRM được giữ nguyên.",
+                                  user_confirmation, "việc hủy run", wc, "từ 'hủy'")
+        return run(lambda p: p.cancel_run(run_id, text, via=via).model_dump(mode="json"))
+
+    @mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True))
+    async def plan_adopt(run_id: RunId, step_key: StepId, ctx: Context,
+                         task_code: Annotated[str | None, Field(min_length=1, max_length=64, description="Mã việc đã có trên HRM (vd DA001-50701)")] = None,
+                         task_id: Annotated[str | None, Field(min_length=1, max_length=64, description="Hoặc id (GUID) việc đã có")] = None,
+                         user_confirmation: UserConfirmation = None) -> dict:
+        """GẮN việc ĐÃ CÓ trên HRM vào bước `step_key` chưa tạo của run (DRAFT_PLAN hoặc đang chạy; dùng để nối run mới vào
+        việc đã tạo trước đó, tránh tạo trùng). Kiểm: việc tồn tại, đúng chỗ (gốc: thuộc nhóm của đầu mục và không có cha;
+        con: con của việc của bước cha), chưa gắn bước khác. Cổng đã hoàn thành chỉ tính là đã duyệt nếu completedById
+        khớp người duyệt (xem `notes`). Không ghi HRM. Cần xác nhận người dùng (câu chữ dự phòng phải nêu mã đầu mục và
+        step_key). Truyền ĐÚNG MỘT trong task_code / task_id."""
+        if bool(task_code) == bool(task_id):
+            raise ToolError("Truyền đúng một trong task_code / task_id")
+        wc = run(lambda p: p.status(run_id).work_code)
+        text, via = await confirm(ctx, f"Xác nhận GẮN việc {task_code or task_id} vào bước {step_key} của đầu mục {wc}?",
+                                  user_confirmation, "việc gắn việc có sẵn", wc, f"bước '{step_key}'")
+        return run(lambda p: p.adopt_task(run_id, step_key, task_code or task_id, text,
+                                          kind="code" if task_code else "id", via=via).model_dump(mode="json"))
 
     @mcp.tool(annotations=rw)
     async def plan_approve_gate(

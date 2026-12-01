@@ -275,63 +275,53 @@ def test_r10_short_names_unchanged():
     assert n == "DA001-512-dac-ta-v2-a1b2c3d4.docx"
 
 
-# ================================================================ R08 / N03 / N04
-def _drift_setup(fake, db):
+# ================================================================ R08 / N03 / N04 (snapshot: không đọc lại mẫu)
+def _snapshot_setup(fake, db):
     p, plan, run = started(fake, db)
     assert run.state == "WAIT_GATE_1"
     return p, plan, run
 
 
-def test_n03_merge_rejects_duplicate_gate_number_before_any_hrm_write(fake, db):
-    p, plan, run = _drift_setup(fake, db)
-    for it in fake.preview_items:                                  # Cổng 1 cũ thành việc thường; Cổng 1 mới ở stage 2
-        if it["templateDetailId"] == "d1g":
-            it["title"] = "Duyệt phân tích (không còn là cổng)"
+def test_n03_duplicate_gate_number_is_rejected_at_preview_before_any_hrm_write(fake, db):
     new = dict(preview_fixture()[4], tempId="t2g", templateDetailId="d2g", title="Cổng 1: Duyệt phát triển",
                parentTempId="t2", assigneeId="u-lead", sortOrder=9)
     fake.preview_items.append(new)
-    fake.template_description = "Mẫu đã sửa"
-    writes_before, plan_before = fake.write_count(), p.store.get_run(run.run_id).plan_id
-    with pytest.raises(PlannerError, match="[Tt]rùng"):
-        p.resume(run.run_id, accept_template_version=3)
-    assert fake.write_count() == writes_before
-    assert p.store.get_run(run.run_id).plan_id == plan_before
+    p = planner_for(fake, db)
+    plan = p.preview(WORK, "tpl-1", "2026-12-01")
+    assert "DUP_GATE" in {i.code for i in plan.errors}
+    with pytest.raises(PlannerError, match="DUP_GATE"):
+        p.start(plan.plan_id, plan.plan_hash, request_id="r1")
+    assert fake.write_count() == 0
 
 
-def test_n04_fingerprint_ignores_caller_dependent_fields(fake, db):
-    p, _, run = _drift_setup(fake, db)                              # preview/start bằng u-dev (canManage=False)
+def test_n04_other_caller_resume_does_not_read_template(fake, db):
+    p, _, run = _snapshot_setup(fake, db)
+    n = fake.template_calls()
     lead = planner_for(fake, db, "u-lead")                          # người duyệt: canManage=True
     out = lead.resume(run.run_id)
     assert out.state == "WAIT_GATE_1", out.last_error
-    assert not [e for e in p.store.events(run.run_id) if e["kind"] == "template_drift"]
+    assert fake.template_calls() == n
 
 
 def test_n04_version_comes_from_list_endpoint_when_detail_lacks_it(fake, db):
     fake.detail_has_version = False
     p = planner_for(fake, db)
     plan = p.preview(WORK, "tpl-1", "2026-12-01")
-    assert plan.template_version == 3
+    assert plan.template_version == 3                                # chỉ để truy vết
     run = p.start(plan.plan_id, plan.plan_hash, request_id="r1")
     fake.template_version = 4
-    blocked = p.resume(run.run_id)
-    assert blocked.state == "BLOCKED_TEMPLATE_CHANGED" and "3 → 4" in (blocked.wait_reason or "")
-    assert p.resume(run.run_id, accept_template_version=4).state == "WAIT_GATE_1"
+    assert p.resume(run.run_id).state == "WAIT_GATE_1"
 
 
-def test_n04_accept_works_when_template_has_no_version_at_all(fake, db):
+def test_n04_template_without_version_works_and_later_edits_are_ignored(fake, db):
     fake.detail_has_version = False
     fake.template_version = None
     p = planner_for(fake, db)
     plan = p.preview(WORK, "tpl-1", "2026-12-01")
+    assert plan.template_version is None
     run = p.start(plan.plan_id, plan.plan_hash, request_id="r1")
     fake.template_description = "Mẫu đã sửa nội dung"
-    blocked = p.resume(run.run_id)
-    assert blocked.state == "BLOCKED_TEMPLATE_CHANGED"
-    fp = re.search(r"accept_template_fingerprint='?([0-9a-f]{12})", blocked.wait_reason or "")
-    assert fp, blocked.wait_reason                                   # hướng dẫn không còn là accept_template_version=None
-    with pytest.raises(PlannerError):
-        p.resume(run.run_id, accept_template_fingerprint="000000000000")
-    assert p.resume(run.run_id, accept_template_fingerprint=fp.group(1)).state == "WAIT_GATE_1"
+    assert p.resume(run.run_id).state == "WAIT_GATE_1"
 
 
 # ================================================================ N05

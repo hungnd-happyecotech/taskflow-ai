@@ -12,7 +12,7 @@ from tests.fake_hrm import COMPLETE, FakeHrm, preview_fixture
 from tests.test_planner import WORK, client_for, planner_for
 
 TOOLS = {"plan_preview", "plan_start", "plan_confirm", "plan_status", "plan_submit_content", "plan_resume",
-         "plan_approve_gate"}
+         "plan_approve_gate", "plan_export_definition", "plan_cancel", "plan_adopt"}
 
 
 def call(server, name, args, expect_error=False):
@@ -205,11 +205,18 @@ def test_client_without_elicitation_falls_back_to_confirmation_param(fake, tmp_p
     assert ev[0]["data"]["via"] == "confirmation_text"
 
 
-def test_plan_resume_exposes_accept_template_version(fake, tmp_path):
+def test_plan_resume_ignores_template_changes_and_has_no_accept_params(fake, tmp_path):
     run = started_via_mcp(fake, tmp_path)
     fake.template_version = 4
     s = make_server(fake, tmp_path)
-    assert call(s, "plan_resume", {"run_id": run["run_id"]})["state"] == "BLOCKED_TEMPLATE_CHANGED"
+    assert call(s, "plan_resume", {"run_id": run["run_id"]})["state"] == "WAIT_GATE_1"
+    props = {t.name: t.input_schema["properties"] for t in asyncio.run(_list(s))}["plan_resume"]
+    assert set(props) == {"run_id", "dry_run"}
+
+
+async def _list(s):
+    async with Client(s) as c:
+        return await c.list_tools()
 
 
 def test_modern_protocol_has_no_back_channel_so_falls_back_to_confirmation_param(fake, tmp_path):
