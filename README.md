@@ -83,7 +83,30 @@ url = "http://127.0.0.1:8000/mcp"
 
 ## Công cụ
 
-`plan_preview` → `plan_start` (nên `dry_run=true` trước) → `plan_submit_content` → `plan_resume` → `plan_approve_gate`; `plan_status` để xem.
+`plan_preview(definition_path)` → `plan_start` (nháp) → `plan_submit_content` → `plan_confirm` → `plan_resume` / `plan_approve_gate`; `plan_status` để xem.
+Kẹt: `plan_cancel` (kết thúc run, không xóa gì trên HRM) và `plan_adopt` (gắn việc đã có vào bước chưa tạo). `plan_export_definition`
+xuất mẫu HRM cũ thành file định nghĩa. Skill `taskflow-plan` (`~/.claude/skills/taskflow-plan/`) giữ các file quy trình.
+
+### File định nghĩa quy trình (JSON, `schema: 1`)
+
+```json
+{"schema": 1, "name": "feature", "version": "2026.12.01-1", "title_format": "{name} - {work_code} - {root_title}",
+ "steps": [{"key": "plan", "name": "Lập kế hoạch", "role": "task", "assignee": "runner", "description": "…", "priority": 2,
+            "start": {"day": 0, "time": "08:00"}, "due": {"day": 0, "time": "13:00"},
+            "children": [{"key": "gate1", "name": "CỔNG 1", "role": "gate", "gate_no": 1, "assignee": "runner"}]},
+           {"key": "approve", "name": "Phê duyệt kế hoạch", "role": "approval", "assignee": "<guid>"}]}
+```
+
+- `role` khai báo tường minh: `task` | `gate` (cần `gate_no` 1..n liên tục, không trùng) | `approval` (chỉ ở cấp gốc; chặn việc sau
+  tới khi hoàn thành). Không nhận diện cổng/phê duyệt bằng tên.
+- `assignee`: `runner` (chủ token đang chạy) hoặc GUID. `key` duy nhất, ổn định (≤64 ký tự `[A-Za-z0-9._:-]`): là `step_id`
+  và nằm trong `Idempotency-Key`. Trường tùy chọn: `description, priority, task_type, estimated_hours, radius, sort_order, tags,
+  status_id, reporter, position_ids, follower_ids, checklist_titles, children`.
+- Ngày giờ = `apply_date` + `day` (số ngày lệch) + `time` (`HH:MM[:SS]`). `title_format` chỉ áp cho việc gốc
+  (`{name}`, `{work_code}`, `{root_title}`); việc con giữ `name`.
+- Sai cấu trúc (key trùng, cổng trùng/thiếu/không liên tục, approval lồng, role/assignee/giờ sai…) ⇒ issue `error` ở
+  `plan_preview` và `plan_start` từ chối. `plan_preview` nhận ĐÚNG MỘT trong `definition_path` / `template_id` (đường cũ: mẫu HRM
+  được chuyển thành định nghĩa bằng cùng hàm với `plan_export_definition`).
 
 ## Đăng nhập tự duy trì
 
@@ -109,7 +132,7 @@ plan_preview (không ghi HRM)
                                           WAIT_GATE_2 ──(duyệt)──► PUBLISH_ALL ──► DONE
 ```
 
-- Sau Cổng 1: nếu mẫu có việc gốc "Phê duyệt …" (không phải Cổng) thì tạo việc đó và CHỜ nó hoàn thành (`WAIT_EXTERNAL`)
+- Sau Cổng 1: nếu định nghĩa có việc gốc `role: approval` thì tạo việc đó và CHỜ nó hoàn thành (`WAIT_EXTERNAL`)
   rồi mới tạo việc sau; không có thì tạo việc sau ngay. Mọi việc cha (kể cả việc giao cho người khác như 'Phê duyệt') KHÔNG lồng dưới task đầu mục mà thuộc nhóm công việc của nó:
   `templateTaskId` = id task đầu mục, không có `parentTaskId` (như HRM áp mẫu kiểu Group); việc con vẫn lồng qua `parentTaskId`.
   Việc cha được tạo với tên `<tên việc> - <mã> - <tên công việc gốc>` (mã và tên gốc ghép phía sau); việc con giữ tên mẫu.
@@ -125,13 +148,17 @@ plan_preview (không ghi HRM)
   duyệt, thời điểm, kênh (`elicitation`/`confirmation_text`), câu xác nhận đã che bí mật và cắt 500 ký tự.
 - **Cổng fail-closed**: cổng chỉ qua khi HRM trả `completedById` KHÔNG null và đúng người duyệt (assignee việc cổng).
   Việc cổng hoàn thành mà thiếu `completedById` (dữ liệu cũ) vẫn `WAIT_GATE_n` kèm cảnh báo rõ ở `last_error`.
-- **Mẫu đổi giữa chừng** (so cả `version` lẫn hash nội dung mẫu — sửa mẫu chưa khóa không tự tăng version):
-  `plan_start` từ chối nếu mẫu đã đổi từ lúc preview; `plan_resume` dừng ở `BLOCKED_TEMPLATE_CHANGED` (không tạo việc
-  mới) tới khi người dùng xem mẫu và gọi lại với `accept_template_version=<version hiện tại>` (mẫu không có version thì
-  `accept_template_fingerprint=<12 ký tự đầu hash nội dung>` hiển thị trong `wait_reason`). Version lấy từ list endpoint
-  khi detail thiếu; hash chỉ băm trường ổn định của mẫu (bỏ `canManage`… phụ thuộc người gọi nên đổi người duyệt không
-  tạo drift giả). Khi chấp nhận, planner dựng lại snapshot: giữ nguyên việc/giai đoạn/cổng đã tạo, lấy bản mới cho phần
-  chưa tạo, từ chối số cổng trùng (trước mọi ghi HRM) và từ chối nếu người nhận không còn hợp lệ.
+- **Snapshot cố định**: `plan_preview` lưu bản chụp chuẩn hóa của định nghĩa (+ sha256, version) vào plan; sau `plan_start`
+  KHÔNG bao giờ đọc lại mẫu HRM hay file để dựng việc (sửa/xóa mẫu hoặc file không ảnh hưởng run đang chạy). Đổi quy trình =
+  sửa file + tăng `version`, áp cho run mới. Không còn drift/`BLOCKED_TEMPLATE_CHANGED`/`accept_template_*` (run cũ đang ở
+  state đó trong DB: `plan_resume` chạy tiếp bình thường).
+- **`plan_cancel(run_id)`**: state `CANCELLED` (kết thúc), KHÔNG xóa/sửa gì trên HRM, trả `created_tasks`. Mã đầu mục chỉ
+  duy nhất với run CHƯA kết thúc (DONE/CANCELLED được tạo run mới cùng mã; DB SQLite cũ tự migrate trong 1 transaction; run
+  thứ 2 trở đi của một mã có `Idempotency-Key` kèm run_id để không đụng khóa run cũ).
+- **`plan_adopt(run_id, step_key, task_code|task_id)`**: gắn việc đã có vào bước chưa tạo (DRAFT_PLAN hoặc đang chạy). Kiểm: tồn
+  tại, đúng chỗ (gốc: `templateTaskId` = task đầu mục & không có `parentTaskId`; con: `parentTaskId` = việc của bước cha), chưa
+  gắn bước khác. Cổng đã hoàn thành chỉ tính đã duyệt nếu `completedById` = người duyệt (xem `notes`). Hủy/gắn dùng cùng cơ chế
+  xác nhận như duyệt cổng (elicitation; dự phòng câu chữ có mã đầu mục + từ khóa, chặn phủ định); chỉ chủ run.
 - **Trạng thái khi tạo**: chỉ nhận `statusId` KHỞI TẠO hợp lệ (`status/get-all`: `isComplete=false`, `isOutProcess=false`);
   status kết thúc/không hợp lệ ở preview (kể cả việc Cổng) bị thay bằng trạng thái khởi tạo (issue `STATUS_REPLACED`),
   không có trạng thái khởi tạo ⇒ `NO_STATUS`. Cổng mà HRM trả về đã hoàn thành ngay lúc tạo không được tính là đã duyệt.
@@ -141,7 +168,7 @@ plan_preview (không ghi HRM)
   chạm `MAX_PAGES=500` mà HRM còn trang ⇒ lỗi rõ ràng, không kết luận "không tìm thấy".
 - **Refresh token**: sau refresh luôn gọi lại `/auth/me` và so (actor, tenant) với phiên đã gắn TRƯỚC khi phát lại lệnh
   ghi; khác ⇒ dừng (`HrmAuthError`).
-- Mọi `POST /api/task/create` gửi header `Idempotency-Key = taskflow-ai:<tenant>:<mã đầu mục>:<step_id>` (tenant từ
+- Mọi `POST /api/task/create` gửi header `Idempotency-Key = taskflow-ai:<tenant>:<mã đầu mục>:<step_id>` (run thứ 2 trở đi của cùng mã: `…:<run_id>:<step_id>`; tenant từ
   `/auth/me`). Mất phản hồi sau khi ghi ⇒ planner gửi lại cùng khóa+payload: HRM trả task cũ (200), khác payload ⇒ 409
   (planner báo xung đột, không tạo thêm). Marker `planner:<mã>:<step>` vẫn nằm trong Tags chỉ để truy vết, không dùng
   để tìm. File biên bản tên có hash nội dung nên upload lại sau timeout/crash không tạo trùng; bản cũ do planner tạo
