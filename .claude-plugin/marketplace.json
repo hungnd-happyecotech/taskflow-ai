@@ -1,0 +1,14 @@
+{
+  "name": "happyecotech",
+  "description": "Plugin nội bộ Happy Ecotech cho Claude Code.",
+  "owner": {
+    "name": "Happy Ecotech"
+  },
+  "plugins": [
+    {
+      "name": "taskflow-ai",
+      "source": "./",
+      "description": "Lập và chạy quy trình công việc trên HRM/TaskFlow (MCP taskflow-ai + skill taskflow-plan + quy trình mẫu)."
+    }
+  ]
+}

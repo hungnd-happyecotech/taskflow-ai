@@ -52,8 +52,9 @@ def create_server(planner_factory: Callable[[], Planner] = planner_from_env,
     allow_text = env_flag(os.environ.get("ALLOW_TEXT_CONFIRMATION")) if allow_text_confirmation is None \
         else allow_text_confirmation
     mcp = FastMCP("taskflow-ai", instructions=(
-        "AI Task Planner cho HRM/TaskFlow. Quy trình do FILE ĐỊNH NGHĨA (JSON có version, skill taskflow-plan giữ) khai "
-        "báo; MCP chỉ thực thi bản chụp cố định của file. Luồng: plan_preview(definition_path) → (xem issues) → plan_start "
+        "AI Task Planner cho HRM/TaskFlow. Quy trình do FILE ĐỊNH NGHĨA (JSON có version; tên trơn như 'feature' lấy từ "
+        "TASKFLOW_AI_WORKFLOWS rồi bộ đi kèm) khai báo; MCP chỉ thực thi bản chụp cố định của file. Luồng: "
+        "plan_preview(definition_path='feature') → (xem issues) → plan_start "
         "(nháp, chưa ghi HRM) → soạn/sửa nội dung bằng plan_submit_content → người dùng chốt → plan_confirm tạo việc 1 + "
         "việc con rồi DỪNG ở Cổng 1 → plan_approve_gate / plan_resume. Sau plan_start không đọc lại mẫu hay file. "
         "Chỉ người duyệt thật được duyệt cổng: hỏi người dùng và gọi plan_approve_gate. Kẹt: plan_cancel (kết thúc run, "
@@ -84,7 +85,7 @@ def create_server(planner_factory: Callable[[], Planner] = planner_from_env,
     @mcp.tool(annotations=ro)
     def plan_preview(work_code: WorkCode,
                      apply_date: Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$", description="Ngày áp dụng YYYY-MM-DD (mốc tính ngày giờ từng việc)")],
-                     definition_path: Annotated[str | None, Field(min_length=1, max_length=1000, description="Đường dẫn file định nghĩa quy trình (JSON) trên máy chạy server")] = None,
+                     definition_path: Annotated[str | None, Field(min_length=1, max_length=1000, description="Tên quy trình (vd 'feature': tìm trong TASKFLOW_AI_WORKFLOWS rồi bộ đi kèm) hoặc đường dẫn file định nghĩa JSON trên máy chạy server")] = None,
                      template_id: Annotated[str | None, Field(min_length=1, max_length=64, description="Đường cũ: id mẫu công việc HRM (được chuyển thành định nghĩa). ĐÚNG MỘT trong definition_path / template_id")] = None) -> dict:
         """Lập kế hoạch (KHÔNG ghi HRM) từ ĐÚNG MỘT nguồn: file định nghĩa quy trình (`definition_path`, khuyến nghị) hoặc
         mẫu HRM (`template_id`, đường cũ). Tìm task đầu mục `work_code`, tính ngày giờ = apply_date + day + time, trả
@@ -202,12 +203,12 @@ def create_server(planner_factory: Callable[[], Planner] = planner_from_env,
             run_id: RunId,
             gate_no: Annotated[int, Field(ge=1, le=20, description="Số cổng (1, 2, …)")],
             ctx: Context,
-            user_confirmation: Annotated[str | None, Field(max_length=1000, description="CHỈ dùng khi client không hỗ trợ elicitation VÀ server bật ALLOW_TEXT_CONFIRMATION: câu xác nhận NGUYÊN VĂN của người duyệt, nêu rõ mã đầu mục và 'cổng N'; câu có phủ định (không/chưa/hủy/reject/đừng) bị từ chối")] = None) -> dict:
+            user_confirmation: Annotated[str | None, Field(max_length=1000, description="CHỈ dùng khi client không hỗ trợ elicitation VÀ server bật ALLOW_TEXT_CONFIRMATION: câu NGUYÊN VĂN người duyệt vừa nói khi run đang chờ cổng này (vd 'duyệt đi', 'ok', 'hoàn tất'); chỉ cần nêu mã đầu mục khi có nhiều run đang chờ cổng; câu có phủ định (không/chưa/hủy/reject/đừng), nêu cổng hay mã khác bị từ chối")] = None) -> dict:
         """Ghi nhận người dùng duyệt cổng. Server hỏi xác nhận tường minh qua MCP elicitation (hộp thoại do
         client hiển thị cho người dùng, agent không giả mạo được). Nếu client KHÔNG hỗ trợ elicitation thì
         mặc định bị từ chối; chỉ khi server bật ALLOW_TEXT_CONFIRMATION mới dùng user_confirmation: dán nguyên
-        văn câu người duyệt vừa xác nhận trong chat (có mã đầu mục và
-        'cổng N'); tuyệt đối không tự suy diễn hay tự duyệt. Server đặt việc 'Cổng' hoàn thành bằng token của
+        văn câu người duyệt vừa nói trong chat khi run đang chờ cổng (lời tự nhiên như 'duyệt đi' là đủ; nhiều run
+        đang chờ thì cần mã đầu mục); tuyệt đối không tự suy diễn hay tự duyệt. Server đặt việc 'Cổng' hoàn thành bằng token của
         chính người duyệt (phải là assignee của việc cổng), ghi audit người duyệt + thời điểm + kênh xác nhận,
         rồi tiếp tục run."""
         work_code = run(lambda p: p.check_approvable(run_id, gate_no))     # sai người/lượt thì không làm phiền người dùng

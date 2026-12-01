@@ -1,0 +1,49 @@
+{
+  "name": "taskflow-ai",
+  "version": "0.2.0",
+  "description": "Lập và chạy quy trình công việc trên HRM/TaskFlow: kế hoạch nháp, chốt, cổng duyệt, việc phê duyệt, tự hoàn thành việc đã qua. Gồm MCP server taskflow-ai, skill taskflow-plan và quy trình mẫu 'feature'.",
+  "author": {
+    "name": "Happy Ecotech"
+  },
+  "repository": "https://github.com/hungnd-happyecotech/taskflow-ai",
+  "keywords": ["hrm", "taskflow", "workflow", "planner", "mcp"],
+  "userConfig": {
+    "hrm_base_url": {
+      "type": "string",
+      "title": "Địa chỉ HRM",
+      "description": "URL gốc của HRM/TaskFlow API.",
+      "default": "https://dev-task.happyecotech.com"
+    },
+    "hrm_identity": {
+      "type": "string",
+      "title": "Tenant (identity)",
+      "description": "Tên tenant dùng để làm mới token, vd ecotech.",
+      "default": "ecotech"
+    },
+    "hrm_refresh_token": {
+      "type": "string",
+      "title": "Refresh token HRM",
+      "description": "Refresh token của tài khoản HRM. Chỉ cần nhập một lần: server tự lưu cặp token đã xoay vòng vào ~/.taskflow-ai/auth.json. Hết hạn thì nhập token mới tại đây.",
+      "sensitive": true,
+      "default": ""
+    },
+    "hrm_complete_status_id": {
+      "type": "string",
+      "title": "Id trạng thái Hoàn thành",
+      "description": "GUID trạng thái IsComplete trên HRM, dùng khi hoàn thành cổng và việc đã qua.",
+      "default": "d5785f50-3186-4592-909d-7fa8c8dc0dc9"
+    },
+    "allow_text_confirmation": {
+      "type": "boolean",
+      "title": "Duyệt cổng bằng lời trong chat",
+      "description": "Cho phép duyệt cổng bằng câu người dùng nói trong chat (vd 'duyệt đi') khi client không có hộp thoại xác nhận.",
+      "default": true
+    },
+    "workflows_dir": {
+      "type": "string",
+      "title": "Thư mục quy trình riêng",
+      "description": "Thư mục chứa các file <tên>.json của bạn; trùng tên thì được ưu tiên hơn quy trình đi kèm. Để trống nếu chỉ dùng quy trình đi kèm.",
+      "default": ""
+    }
+  }
+}

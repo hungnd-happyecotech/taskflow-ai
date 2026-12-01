@@ -335,13 +335,30 @@ def test_dry_run_resume_reports_next_actions_without_writing(fake, db):
 GOOD = "Tôi duyệt Cổng 1 của DA001-507, đồng ý chuyển sang giai đoạn sau"
 
 
-def test_approve_gate_requires_explicit_confirmation(fake, db):
+def test_approve_gate_rejects_text_without_consent_or_pointing_elsewhere(fake, db):
     p, _, run = started(fake, db)
     lead = planner_for(fake, db, "u-lead")
-    for bad in ["", "ok", "duyệt đi", "Tôi duyệt Cổng 2 của DA001-507", "duyệt cổng 1"]:
+    for bad in ["", "xem lại giúp tôi", "Tôi duyệt Cổng 2 của DA001-507", "duyệt DA999-1 đi"]:
         with pytest.raises(PlannerError, match="xác nhận"):
             lead.approve_gate(run.run_id, 1, bad)
     assert fake.write_count("/api/task/update-status") == 0
+
+
+@pytest.mark.parametrize("text", ["duyệt đi", "ok", "hoàn tất công việc đi", "duyệt cổng 1 và hoàn tất"])
+def test_approve_gate_accepts_natural_consent_when_run_waits_at_that_gate(fake, db, text):
+    p, _, run = started(fake, db)
+    assert planner_for(fake, db, "u-lead").approve_gate(run.run_id, 1, text).gates_passed == 1
+
+
+def test_approve_gate_needs_work_code_when_several_runs_wait_at_gates(fake, db):
+    p, _, run = started(fake, db)
+    other = p.store.get_run(run.run_id).model_copy(update={"run_id": "run_000000000002", "work_code": "DA999-1",
+                                                           "request_id": "req-other"})
+    p.store.insert_run(other, [])
+    lead = planner_for(fake, db, "u-lead")
+    with pytest.raises(PlannerError, match="DA001-507, DA999-1"):
+        lead.approve_gate(run.run_id, 1, "duyệt đi")
+    assert lead.approve_gate(run.run_id, 1, "duyệt DA001-507 đi").gates_passed == 1
 
 
 def test_only_the_gate_approver_can_approve_with_own_token(fake, db):

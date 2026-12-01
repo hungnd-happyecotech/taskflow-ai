@@ -90,7 +90,7 @@ def test_approve_gate_tool_needs_explicit_confirmation_and_right_person(fake, tm
     msg = call(s_dev, "plan_approve_gate", args, True)       # u-dev không phải người duyệt
     assert "u-lead" in msg
     s_lead = make_server(fake, tmp_path, "u-lead")
-    assert call(s_lead, "plan_approve_gate", {**args, "user_confirmation": "duyệt đi nhé anh"}, True)
+    assert call(s_lead, "plan_approve_gate", {**args, "user_confirmation": "xem lại giúp anh"}, True)
     assert fake.write_count("/api/task/update-status") == 0
     out = call(s_lead, "plan_approve_gate", args)
     assert out["state"] == "WAIT_EXTERNAL"

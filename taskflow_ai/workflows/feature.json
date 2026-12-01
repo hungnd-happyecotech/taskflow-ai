@@ -1,0 +1,267 @@
+{
+  "schema": 1,
+  "name": "feature",
+  "version": "2026.12.01-3",
+  "title_format": "{name} - {work_code} - {root_title}",
+  "steps": [
+    {
+      "key": "plan",
+      "name": "Lập kế hoạch",
+      "role": "task",
+      "assignee": "runner",
+      "description": "Leader tiếp nhận yêu cầu, đối chiếu thiết kế, đánh giá rủi ro, lập kế hoạch và hoàn thành Cổng 1 (duyệt kế hoạch nội bộ) trước khi chuyển đề xuất lên cấp cao hơn.",
+      "priority": 2,
+      "task_type": 0,
+      "radius": 50,
+      "status_id": "6ec4506f-f3b9-48b4-bb1d-bc78d78c27c8",
+      "sort_order": 0,
+      "tags": "Leader;AI hỗ trợ",
+      "start": {
+        "day": 0,
+        "time": "08:00"
+      },
+      "due": {
+        "day": 0,
+        "time": "13:00"
+      },
+      "children": [
+        {
+          "key": "plan.intake",
+          "name": "Tiếp nhận yêu cầu và chốt tiêu chí nghiệm thu",
+          "role": "task",
+          "assignee": "runner",
+          "description": "Leader tiếp nhận yêu cầu, xác định phạm vi, tiêu chí nghiệm thu và mở sổ theo dõi. AI hỗ trợ tổng hợp.",
+          "priority": 2,
+          "task_type": 0,
+          "radius": 50,
+          "status_id": "6ec4506f-f3b9-48b4-bb1d-bc78d78c27c8",
+          "sort_order": 0,
+          "tags": "Leader;AI hỗ trợ",
+          "start": {
+            "day": 0,
+            "time": "08:00"
+          },
+          "due": {
+            "day": 0,
+            "time": "09:00"
+          }
+        },
+        {
+          "key": "plan.analysis",
+          "name": "Phân tích thiết kế độc lập và chốt phương án",
+          "role": "task",
+          "assignee": "runner",
+          "description": "Claude và Codex/Antigravity phân tích độc lập ở chế độ chỉ đọc. Leader đối chiếu, kiểm chứng bằng code thực tế và chốt thiết kế.",
+          "priority": 2,
+          "task_type": 0,
+          "radius": 50,
+          "status_id": "6ec4506f-f3b9-48b4-bb1d-bc78d78c27c8",
+          "sort_order": 1,
+          "tags": "Leader;AI hỗ trợ",
+          "start": {
+            "day": 0,
+            "time": "09:00"
+          },
+          "due": {
+            "day": 0,
+            "time": "11:00"
+          }
+        },
+        {
+          "key": "plan.risk",
+          "name": "Đánh giá rủi ro và lập kế hoạch triển khai",
+          "role": "task",
+          "assignee": "runner",
+          "description": "Hai AI đánh giá rủi ro độc lập. Leader hợp nhất, xếp hạng rủi ro, chia phạm vi file và xác định bài kiểm thử tương ứng.",
+          "priority": 2,
+          "task_type": 0,
+          "radius": 50,
+          "status_id": "6ec4506f-f3b9-48b4-bb1d-bc78d78c27c8",
+          "sort_order": 2,
+          "tags": "Leader;AI hỗ trợ",
+          "start": {
+            "day": 0,
+            "time": "11:00"
+          },
+          "due": {
+            "day": 0,
+            "time": "12:00"
+          }
+        },
+        {
+          "key": "gate1",
+          "name": "CỔNG 1 – Phê duyệt kế hoạch",
+          "role": "gate",
+          "gate_no": 1,
+          "assignee": "runner",
+          "description": "<p>Chốt kế hoạch và phương án sơ bộ</p>",
+          "priority": 1,
+          "task_type": 0,
+          "radius": 50,
+          "status_id": "6ec4506f-f3b9-48b4-bb1d-bc78d78c27c8",
+          "sort_order": 3,
+          "start": {
+            "day": 0,
+            "time": "13:00"
+          },
+          "due": {
+            "day": 0,
+            "time": "13:30"
+          }
+        }
+      ]
+    },
+    {
+      "key": "approve",
+      "name": "Phê duyệt kế hoạch",
+      "role": "approval",
+      "assignee": null,
+      "description": "Tổng hợp danh sách chức năng phát triển mới đề xuất, mục tiêu và phạm vi từng chức năng, tiêu chí nghiệm thu, tác động, rủi ro và phương án kiểm soát thành hồ sơ/checklist trình cấp cao hơn phê duyệt trước khi thực hiện. Người phê duyệt được phân công sau; chỉ được chuyển sang Code và kiểm thử khi có quyết định chấp thuận. Nếu không duyệt, trả lại Lập kế hoạch để điều chỉnh.",
+      "priority": 1,
+      "task_type": 0,
+      "radius": 50,
+      "status_id": "6ec4506f-f3b9-48b4-bb1d-bc78d78c27c8",
+      "sort_order": 1,
+      "start": {
+        "day": 0,
+        "time": "13:00"
+      },
+      "due": {
+        "day": 0,
+        "time": "16:00"
+      }
+    },
+    {
+      "key": "build",
+      "name": "Code và kiểm thử",
+      "role": "task",
+      "assignee": "runner",
+      "description": "Chỉ bắt đầu sau khi công việc Phê duyệt được cấp cao hơn chấp thuận. Leader điều phối AI viết kiểm thử, lập trình, tích hợp, rà soát chéo, kiểm thử thực tế, Cổng 2 và đẩy mã.",
+      "priority": 2,
+      "task_type": 0,
+      "radius": 50,
+      "status_id": "6ec4506f-f3b9-48b4-bb1d-bc78d78c27c8",
+      "sort_order": 2,
+      "tags": "Leader;AI hỗ trợ",
+      "start": {
+        "day": 0,
+        "time": "16:00"
+      },
+      "due": {
+        "day": 1,
+        "time": "18:00"
+      },
+      "children": [
+        {
+          "key": "build.tdd",
+          "name": "Viết kiểm thử trước và triển khai chức năng",
+          "role": "task",
+          "assignee": "runner",
+          "description": "AI viết test theo tiêu chí và rủi ro (xác nhận test đỏ), sau đó triển khai song song trên vùng làm việc/file riêng. Leader điều phối.",
+          "priority": 2,
+          "task_type": 0,
+          "radius": 50,
+          "status_id": "6ec4506f-f3b9-48b4-bb1d-bc78d78c27c8",
+          "sort_order": 0,
+          "tags": "Leader;AI hỗ trợ",
+          "start": {
+            "day": 0,
+            "time": "14:00"
+          },
+          "due": {
+            "day": 0,
+            "time": "17:30"
+          }
+        },
+        {
+          "key": "build.integrate",
+          "name": "Tích hợp mã và kiểm tra tự động lần 1",
+          "role": "task",
+          "assignee": "runner",
+          "description": "Leader gộp mã, không trực tiếp sửa code. Hệ thống chạy kiểm tra cú pháp, kiểu dữ liệu, test, an toàn và phạm vi; lỗi trả về agent chủ file.",
+          "priority": 2,
+          "task_type": 0,
+          "radius": 50,
+          "status_id": "6ec4506f-f3b9-48b4-bb1d-bc78d78c27c8",
+          "sort_order": 1,
+          "tags": "Leader;AI hỗ trợ",
+          "start": {
+            "day": 1,
+            "time": "08:00"
+          },
+          "due": {
+            "day": 2,
+            "time": "09:30"
+          }
+        },
+        {
+          "key": "build.review",
+          "name": "Rà soát chéo, xử lý lỗi và kiểm thử thực tế",
+          "role": "task",
+          "assignee": "runner",
+          "description": "Leader và AI khác mô hình rà soát diff độc lập. Leader phân loại góp ý, giao AI sửa tối đa 2 vòng; agent kiểm thử độc lập build, chạy test và ứng dụng thật. Leader chạy lại lệnh then chốt và xác nhận mã kết thúc.",
+          "priority": 2,
+          "task_type": 0,
+          "radius": 50,
+          "status_id": "6ec4506f-f3b9-48b4-bb1d-bc78d78c27c8",
+          "sort_order": 2,
+          "tags": "Leader;AI hỗ trợ",
+          "start": {
+            "day": 1,
+            "time": "09:30"
+          },
+          "due": {
+            "day": 2,
+            "time": "13:30"
+          }
+        },
+        {
+          "key": "gate2",
+          "name": "Cổng kiểm tra cuối và CỔNG 2 – Phê duyệt kết quả",
+          "role": "gate",
+          "gate_no": 2,
+          "assignee": "runner",
+          "description": "Hệ thống chạy cổng kiểm tra tự động cuối. Leader đối chiếu checklist chức năng và rủi ro đã phê duyệt, xem bằng chứng kiểm thử, tự thử nếu cần và phê duyệt hoặc trả lại sửa.",
+          "priority": 1,
+          "task_type": 0,
+          "radius": 50,
+          "status_id": "6ec4506f-f3b9-48b4-bb1d-bc78d78c27c8",
+          "sort_order": 3,
+          "start": {
+            "day": 1,
+            "time": "13:30"
+          },
+          "due": {
+            "day": 2,
+            "time": "15:00"
+          }
+        },
+        {
+          "key": "build.ship",
+          "name": "Đẩy mã và hoàn tất quy trình",
+          "role": "task",
+          "assignee": "runner",
+          "description": "Chỉ sau Cổng 2: Leader cho phép đẩy mã theo cách chỉ nối tiếp, không ghi đè; lưu bằng chứng, đóng sổ. Thay đổi DB dùng chung hoặc khóa bí mật phải được Leader phê duyệt riêng.",
+          "priority": 2,
+          "task_type": 0,
+          "radius": 50,
+          "status_id": "6ec4506f-f3b9-48b4-bb1d-bc78d78c27c8",
+          "sort_order": 4,
+          "tags": "Leader;AI hỗ trợ",
+          "start": {
+            "day": 1,
+            "time": "15:00"
+          },
+          "due": {
+            "day": 2,
+            "time": "17:30"
+          }
+        }
+      ]
+    }
+  ],
+  "source": {
+    "template_id": "5a03f150-dba1-435e-accb-0544ab340955",
+    "exported_sha256": "ed1b6d86"
+  }
+}

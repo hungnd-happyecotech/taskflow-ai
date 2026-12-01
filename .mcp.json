@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "taskflow-ai": {
+      "command": "uv",
+      "args": ["run", "--quiet", "--no-dev", "--directory", "${CLAUDE_PLUGIN_ROOT}", "python", "-m", "taskflow_ai.server"],
+      "env": {
+        "HRM_BASE_URL": "${user_config.hrm_base_url}",
+        "HRM_IDENTITY": "${user_config.hrm_identity}",
+        "HRM_REFRESH_TOKEN": "${user_config.hrm_refresh_token}",
+        "HRM_COMPLETE_STATUS_ID": "${user_config.hrm_complete_status_id}",
+        "ALLOW_TEXT_CONFIRMATION": "${user_config.allow_text_confirmation}",
+        "TASKFLOW_AI_WORKFLOWS": "${user_config.workflows_dir}"
+      }
+    }
+  }
+}

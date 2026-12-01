@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -35,9 +36,30 @@ def sha256_of(defn: dict) -> str:
     return hashlib.sha256(canonical(defn).encode()).hexdigest()
 
 
+BUNDLED_DIR = Path(__file__).resolve().parent.parent / "workflows"
+_WF_NAME = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9._-]{0,63}$")
+
+
+def resolve(ref: str) -> Path:
+    """Đường dẫn file (có '/' hoặc file tồn tại) giữ nguyên; tên trơn ('feature' hay 'feature.json') được tìm lần lượt
+    trong các thư mục ``TASKFLOW_AI_WORKFLOWS`` (phân tách bằng os.pathsep) rồi thư mục quy trình đi kèm gói."""
+    p = Path(ref).expanduser()
+    if "/" in ref or "\\" in ref or p.is_file():
+        return p
+    name = ref.removesuffix(".json")
+    if not _WF_NAME.match(name) or ".." in name:
+        raise DefinitionError(f"Tên quy trình không hợp lệ: {ref!r}")
+    dirs = [Path(d).expanduser() for d in os.environ.get("TASKFLOW_AI_WORKFLOWS", "").split(os.pathsep) if d]
+    for d in dirs + [BUNDLED_DIR]:
+        if (d / f"{name}.json").is_file():
+            return d / f"{name}.json"
+    raise DefinitionError(f"Không tìm thấy quy trình '{name}' trong: " + ", ".join(map(str, dirs + [BUNDLED_DIR])))
+
+
 def load_file(path: str) -> dict:
+    p = resolve(path)
     try:
-        raw = Path(path).expanduser().read_text(encoding="utf-8")
+        raw = p.read_text(encoding="utf-8")
     except OSError as e:
         raise DefinitionError(f"Không đọc được file định nghĩa {path}: {e.strerror or e}") from None
     try:
@@ -130,7 +152,10 @@ def validate(defn: dict) -> list[Issue]:
         if role not in ROLES:
             out.append(_err("BAD_ROLE", f"{label}: role phải là {'|'.join(ROLES)}"))
         a = s.get("assignee")
-        if not isinstance(a, str) or not a.strip():
+        if "assignee" in s and a is None:                 # null tường minh = chưa giao ⇒ chủ token (flatten)
+            out.append(Issue(level="warning", code="ASSIGNEE_DEFAULTED",
+                             message=f"{label}: assignee null, mặc định giao cho chủ token ('runner')"))
+        elif not isinstance(a, str) or not a.strip():
             out.append(_err("BAD_ASSIGNEE", f"{label}: assignee phải là 'runner' hoặc GUID người nhận"))
         if role == "gate":
             n = s.get("gate_no")
@@ -197,7 +222,7 @@ def flatten(defn: dict, apply_date: str, runner: str) -> list[PlanStep]:
         role = s.get("role", "task")
         steps.append(PlanStep(
             step_id=s["key"], parent_step_id=parent, root_index=root_index, name=s["name"],
-            assignee_id=who(s.get("assignee")), reporter_id=who(s.get("reporter")),
+            assignee_id=who(s.get("assignee") or RUNNER), reporter_id=who(s.get("reporter")),
             start=_when(s.get("start"), base), due=_when(s.get("due"), base),
             sort_order=s["sort_order"] if s.get("sort_order") is not None else order,
             is_gate=role == "gate", gate_no=s.get("gate_no") if role == "gate" else None,

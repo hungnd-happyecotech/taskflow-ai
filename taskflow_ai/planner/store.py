@@ -111,6 +111,11 @@ class Store:
         r = self._db.execute("SELECT data FROM runs WHERE work_code=? AND finished=0", (work_code,)).fetchone()
         return Run.model_validate_json(r[0]) if r else None
 
+    def active_runs(self) -> list[Run]:
+        """Mọi run CHƯA kết thúc (DONE/CANCELLED)."""
+        return [Run.model_validate_json(r[0])
+                for r in self._db.execute("SELECT data FROM runs WHERE finished=0").fetchall()]
+
     def count_runs(self, work_code: str) -> int:
         """Số run (kể cả đã DONE/CANCELLED) của mã đầu mục."""
         return self._db.execute("SELECT COUNT(*) FROM runs WHERE work_code=?", (work_code,)).fetchone()[0]

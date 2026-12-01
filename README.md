@@ -1,32 +1,109 @@
 # taskflow-ai
 
-MCP server "AI Task Planner" cho HRM/TaskFlow: từ một mã đầu mục + mẫu công việc, tạo việc cha/con theo giai đoạn,
-**dừng ở từng Cổng để người duyệt thật duyệt**, soạn biên bản `.docx` cho mỗi bước và đăng vào "kết quả" của task.
-Agent (LLM) chỉ viết nội dung; cấu trúc do mẫu quyết định; agent không tự duyệt cổng.
+MCP server "AI Task Planner" cho HRM/TaskFlow: từ một mã đầu mục + quy trình (file JSON có version), tạo việc cha/con
+theo giai đoạn, **dừng ở từng Cổng để người duyệt thật duyệt**, soạn biên bản `.docx` cho mỗi bước và đăng vào "kết quả"
+của task. Agent (LLM) chỉ viết nội dung; cấu trúc do quy trình quyết định; agent không tự duyệt cổng.
 
-## Cài đặt
+Gói gồm 3 phần, cài cùng lúc bằng plugin Claude Code:
+
+| Phần | Vị trí | Vai trò |
+|---|---|---|
+| MCP server `taskflow-ai` | `taskflow_ai/`, `.mcp.json` | 10 tool `plan_*` gọi HRM, lưu trạng thái run |
+| Skill `taskflow-plan` | `skills/taskflow-plan/SKILL.md` | Hướng dẫn agent chạy quy trình: nháp → chốt → cổng → xong |
+| Quy trình mẫu `feature` | `taskflow_ai/workflows/feature.json` | Lập kế hoạch → Cổng 1 → Phê duyệt → Code và kiểm thử → Cổng 2 |
+
+Gói **không** kèm quy trình điều phối agent (leader/worker) của từng người: nó chỉ tạo và theo dõi việc trên HRM.
+
+## Cài đặt nhanh (Claude Code, khuyến nghị)
+
+Yêu cầu: Claude Code ≥ 2.1.275, [uv](https://docs.astral.sh/uv/getting-started/installation/)
+(`curl -LsSf https://astral.sh/uv/install.sh | sh`; uv tự tải Python 3.14 khi chạy lần đầu), quyền đọc repo GitHub này
+(SSH key hoặc `gh auth login`), tài khoản HRM có quyền tạo việc trong dự án.
+
+1. Cài plugin (trong Claude Code):
+   ```
+   /plugin install taskflow-ai --marketplace hungnd-happyecotech/taskflow-ai
+   ```
+   Hoặc từ terminal: `claude plugin marketplace add hungnd-happyecotech/taskflow-ai` rồi
+   `claude plugin install taskflow-ai@happyecotech`.
+2. Nhập cấu hình khi được hỏi (sửa lại sau: `/plugin` → taskflow-ai → Configure, hoặc `claude plugin configure taskflow-ai`):
+
+   | Tùy chọn | Mặc định | Ghi chú |
+   |---|---|---|
+   | Địa chỉ HRM | `https://dev-task.happyecotech.com` | |
+   | Tenant (identity) | `ecotech` | Tên tenant, không phải tên đăng nhập |
+   | Refresh token HRM | (trống) | **Bắt buộc lần đầu**, lưu trong keychain; xem "Lấy refresh token" |
+   | Id trạng thái Hoàn thành | `d5785f50-…` | Trạng thái IsComplete của tenant ecotech |
+   | Duyệt cổng bằng lời trong chat | bật | Cho phép nói "duyệt đi" trong chat để duyệt cổng |
+   | Thư mục quy trình riêng | (trống) | Thư mục chứa `<tên>.json` của bạn |
+3. Khởi động lại Claude Code (hoặc `/mcp` → Reconnect `taskflow-ai`). Kiểm tra: `/mcp` thấy `plugin:taskflow-ai:taskflow-ai`
+   đã kết nối.
+4. Dùng thử, nói với Claude:
+   ```
+   bắt đầu DA014-723
+   ```
+   Claude dùng skill `taskflow-plan`: xem trước quy trình `feature`, mở **bản nháp** (chưa ghi HRM), soạn nội dung từng
+   bước rồi chờ bạn. Sau đó:
+   - `chốt` → tạo việc giai đoạn 1, duyệt luôn Cổng 1 (nếu bạn là người duyệt), hoàn thành các việc đã qua, tạo việc
+     "Phê duyệt kế hoạch".
+   - Người phê duyệt hoàn thành việc đó trên HRM → nói `tiếp tục` → tạo giai đoạn 2, dừng ở Cổng 2.
+   - `duyệt` (hoặc "ok", "hoàn tất") → duyệt Cổng 2, hoàn thành các việc còn lại, run `DONE`.
+   - Làm lại từ đầu: `hủy run DA014-723` (không xóa gì trên HRM; xóa việc đã tạo bằng tay nếu cần).
+
+Cập nhật bản mới: `claude plugin update taskflow-ai@happyecotech` rồi khởi động lại. Gỡ: `claude plugin uninstall taskflow-ai`.
+
+### Lấy refresh token
+
+Đăng nhập HRM trên trình duyệt → DevTools → Application (Local Storage hoặc Cookies) → lấy giá trị refresh token → dán vào tùy chọn
+"Refresh token HRM". **Chỉ cần một lần**: refresh token HRM xoay vòng sau mỗi lần dùng, server tự lưu cặp mới vào
+`~/.taskflow-ai/auth.json` (quyền 600). Khi token hết hạn hẳn (lỗi đăng nhập), dán refresh token mới vào tùy chọn rồi
+Reconnect. Không gửi token cho người khác, không commit.
+
+### Quy trình riêng
+
+Sao chép `taskflow_ai/workflows/feature.json` vào thư mục của bạn (vd `~/taskflow-workflows/`), sửa rồi **tăng `version`**;
+đặt thư mục đó vào tùy chọn "Thư mục quy trình riêng". File trùng tên được ưu tiên hơn bộ đi kèm; tên khác (vd
+`bugfix.json`) gọi bằng "bắt đầu DA001-1 theo quy trình bugfix". Thường cần sửa: `assignee` của việc phê duyệt (GUID,
+`runner` hoặc `null` = chủ token), `status_id`, `tags`, mô tả và giờ. Schema: mục "File định nghĩa quy trình" bên dưới.
+Quy trình mẫu dùng id trạng thái của tenant ecotech; tenant khác phải sửa `status_id`.
+
+### Dữ liệu cục bộ
+
+| File | Nội dung |
+|---|---|
+| `~/.taskflow-ai/auth.json` | Cặp token đã xoay vòng (riêng từng máy, không chép sang máy khác) |
+| `~/.taskflow-ai/state.db` | Trạng thái run + nhật ký audit (append-only); mỗi mã đầu mục 1 run đang chạy |
+
+## Cài đặt thủ công / phát triển
 
 Yêu cầu: Python ≥ 3.14, [uv](https://docs.astral.sh/uv/).
 
 ```bash
-git clone <repo> && cd taskflow-ai
+git clone git@github.com:hungnd-happyecotech/taskflow-ai.git && cd taskflow-ai
 uv sync                      # tạo .venv + cài phụ thuộc
 uv run pytest -q             # kiểm tra (không gọi mạng; dùng HRM giả)
 uv run python -m taskflow_ai.server --help
+claude --plugin-dir .        # chạy thử plugin từ thư mục repo, không cần cài
+claude plugin validate .     # kiểm tra manifest plugin
 ```
+
+Client khác Claude Code (Codex, Antigravity) không dùng được plugin: cấu hình MCP theo mục "Cấu hình MCP client" và chép
+`skills/taskflow-plan/SKILL.md` vào thư mục skill của client (vd `~/.codex/skills/taskflow-plan/`).
 
 ## Biến môi trường
 
 | Biến | Bắt buộc | Ý nghĩa |
 |---|---|---|
 | `HRM_BASE_URL` | có | URL API HRM, vd `https://hrm.example.com` |
-| `HRM_TOKEN` | có | Token của **chính bạn** (xem "Cấp token DEV") |
-| `HRM_REFRESH_TOKEN` | không | Cho phép tự làm mới token hết hạn (cần thêm `HRM_IDENTITY`) |
+| `HRM_TOKEN` | một trong hai | Access token của **chính bạn** (xem "Cấp token DEV") |
+| `HRM_REFRESH_TOKEN` | một trong hai | Refresh token (cần thêm `HRM_IDENTITY`); cặp xoay vòng được lưu ở `~/.taskflow-ai/auth.json` |
 | `HRM_IDENTITY` | khi dùng refresh | Định danh đăng nhập; HRM `POST /api/auth/refresh` yêu cầu `{identity, refreshToken}` |
 | `HRM_ACTOR_ID` | không | GUID người dùng; CHỈ dùng khi `GET /auth/me` trả 403 (token ủy quyền) và phải khớp claim (`sub`/`nameid`/…) trong chính token, nếu không bị từ chối (N05) |
 | `ALLOW_TEXT_CONFIRMATION` | không | Mặc định `false`. `true` = cho duyệt cổng bằng câu chữ khi client không có elicitation (xem "Rủi ro đã biết") |
 | `HRM_COMPLETE_STATUS_ID` | để duyệt cổng | Id trạng thái `IsComplete` dùng đặt việc "Cổng" hoàn thành |
 | `TASKFLOW_AI_DB` | không | Đường dẫn SQLite trạng thái + audit (mặc định `~/.taskflow-ai/state.db`) |
+| `TASKFLOW_AI_AUTH` | không | Đường dẫn file token xoay vòng (mặc định `~/.taskflow-ai/auth.json`) |
+| `TASKFLOW_AI_WORKFLOWS` | không | Thư mục quy trình riêng (nhiều thư mục phân tách bằng `:`), ưu tiên hơn bộ đi kèm |
 | `HRM_TIMEOUT` | không | Timeout HTTP giây (mặc định 30) |
 
 Server đọc biến khi gọi tool đầu tiên; không in token ra log. Danh tính (actor) **không cấu hình được**: lấy từ
@@ -42,7 +119,8 @@ Thay `/đường/dẫn/taskflow-ai` bằng thư mục repo. Token đặt trong e
 ```bash
 # stdio
 claude mcp add taskflow-ai \
-  -e HRM_BASE_URL=https://hrm.example.com -e HRM_TOKEN=<token> -e HRM_COMPLETE_STATUS_ID=<id> \
+  -e HRM_BASE_URL=https://hrm.example.com -e HRM_IDENTITY=<tenant> -e HRM_REFRESH_TOKEN=<refresh> \
+  -e HRM_COMPLETE_STATUS_ID=<id> -e ALLOW_TEXT_CONFIRMATION=true \
   -- uv run --directory /đường/dẫn/taskflow-ai python -m taskflow_ai.server
 
 # HTTP (chạy server trước: uv run python -m taskflow_ai.server --http --port 8000)
@@ -83,9 +161,9 @@ url = "http://127.0.0.1:8000/mcp"
 
 ## Công cụ
 
-`plan_preview(definition_path)` → `plan_start` (nháp) → `plan_submit_content` → `plan_confirm` → `plan_resume` / `plan_approve_gate`; `plan_status` để xem.
+`plan_preview(definition_path="feature")` (tên quy trình hoặc đường dẫn file) → `plan_start` (nháp) → `plan_submit_content` → `plan_confirm` → `plan_resume` / `plan_approve_gate`; `plan_status` để xem.
 Kẹt: `plan_cancel` (kết thúc run, không xóa gì trên HRM) và `plan_adopt` (gắn việc đã có vào bước chưa tạo). `plan_export_definition`
-xuất mẫu HRM cũ thành file định nghĩa. Skill `taskflow-plan` (`~/.claude/skills/taskflow-plan/`) giữ các file quy trình.
+xuất mẫu HRM cũ thành file định nghĩa. Skill `taskflow-plan` (`skills/taskflow-plan/`) hướng dẫn agent dùng các tool này.
 
 ### File định nghĩa quy trình (JSON, `schema: 1`)
 
@@ -99,7 +177,8 @@ xuất mẫu HRM cũ thành file định nghĩa. Skill `taskflow-plan` (`~/.clau
 
 - `role` khai báo tường minh: `task` | `gate` (cần `gate_no` 1..n liên tục, không trùng) | `approval` (chỉ ở cấp gốc; chặn việc sau
   tới khi hoàn thành). Không nhận diện cổng/phê duyệt bằng tên.
-- `assignee`: `runner` (chủ token đang chạy) hoặc GUID. `key` duy nhất, ổn định (≤64 ký tự `[A-Za-z0-9._:-]`): là `step_id`
+- `assignee`: `runner` (chủ token đang chạy), GUID, hoặc `null` (chưa giao ⇒ mặc định chủ token, cảnh báo
+  `ASSIGNEE_DEFAULTED`; thiếu hẳn khóa vẫn là lỗi `BAD_ASSIGNEE`). `key` duy nhất, ổn định (≤64 ký tự `[A-Za-z0-9._:-]`): là `step_id`
   và nằm trong `Idempotency-Key`. Trường tùy chọn: `description, priority, task_type, estimated_hours, radius, sort_order, tags,
   status_id, reporter, position_ids, follower_ids, checklist_titles, children`.
 - Ngày giờ = `apply_date` + `day` (số ngày lệch) + `time` (`HH:MM[:SS]`). `title_format` chỉ áp cho việc gốc
@@ -144,7 +223,9 @@ plan_preview (không ghi HRM)
   Server hỏi bằng MCP elicitation (hộp thoại client hiển thị cho người dùng). Client không hỗ trợ elicitation
   (hoặc giao thức 2026-07-28 không có kênh ngược) thì `plan_approve_gate` **từ chối** và báo cần client hỗ trợ
   elicitation, trừ khi bật `ALLOW_TEXT_CONFIRMATION=true`: khi đó truyền `user_confirmation` = câu nguyên văn của
-  người duyệt (mã đầu mục + "cổng N"); câu chứa phủ định (không/chưa/hủy/reject/đừng…) bị từ chối. Audit ghi người
+  người duyệt. Lời tự nhiên khi run đang chờ đúng cổng đó là đủ ("duyệt đi", "ok", "hoàn tất"…); chỉ cần nêu mã
+  đầu mục khi có nhiều run đang chờ cổng. Bị từ chối khi: không có ý đồng ý, có phủ định (không/chưa/hủy/reject/
+  đừng…), nêu cổng khác hoặc mã không thuộc run. Audit ghi người
   duyệt, thời điểm, kênh (`elicitation`/`confirmation_text`), câu xác nhận đã che bí mật và cắt 500 ký tự.
 - **Cổng fail-closed**: cổng chỉ qua khi HRM trả `completedById` KHÔNG null và đúng người duyệt (assignee việc cổng).
   Việc cổng hoàn thành mà thiếu `completedById` (dữ liệu cũ) vẫn `WAIT_GATE_n` kèm cảnh báo rõ ở `last_error`.

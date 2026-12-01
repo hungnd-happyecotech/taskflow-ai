@@ -44,6 +44,11 @@ _NEGATION = re.compile(r"(?<!\w)(?:không|khong|chưa|chua|hủy|huỷ|huy|từ 
 _NEGATION_CANCEL = re.compile(r"(?<!\w)(?:không|khong|chưa|chua|từ chối|tu choi|đừng|reject(?:ed)?|"
                               r"den(?:y|ied)|decline[d]?|no|not|never|don't|dont)(?!\w)", re.IGNORECASE)
 _CANCEL_WORD = re.compile(r"(?<!\w)(?:hủy|huỷ|huy|cancel)(?!\w)", re.IGNORECASE)
+# Duyệt cổng bằng lời tự nhiên: cần ý đồng ý; mã đầu mục chỉ bắt buộc khi có >1 run đang chờ cổng
+_APPROVE_WORD = re.compile(r"(?<!\w)(?:duyệt|duyet|approve[d]?|ok|oke|okay|lgtm|đồng ý|dong y|hoàn tất|hoan tat|"
+                           r"hoàn thành|hoan thanh|chốt|chot|xong|tiếp tục|tiep tuc|qua cổng|pass)(?!\w)", re.IGNORECASE)
+_GATE_NO = re.compile(r"(?<!\w)(?:cổng|cong|gate)\s*(\d+)", re.IGNORECASE)
+_CODE = re.compile(r"(?<![\w-])([a-z]+\d+-\d+)(?![\w-])", re.IGNORECASE)
 
 
 class PlannerError(Exception):
@@ -394,9 +399,8 @@ class Planner:
         if via != "elicitation" and _NEGATION.search(t):
             self._event(ctx, "gate_approve_rejected", {"gate_no": gate_no, "reason": "xác nhận chứa phủ định/từ chối"})
             raise PlannerError("Xác nhận chứa từ phủ định/từ chối (không/chưa/hủy/reject/đừng…); không duyệt cổng")
-        if len(t) < 10 or wc.lower() not in t or not re.search(rf"(?:cổng|cong|gate)\s*{gate_no}\b", t):
-            self._event(ctx, "gate_approve_rejected", {"gate_no": gate_no, "reason": "thiếu xác nhận tường minh"})
-            raise PlannerError(f"Cần xác nhận tường minh của người dùng, nêu rõ mã {wc} và 'cổng {gate_no}'")
+        if via != "elicitation":
+            self._check_gate_text(ctx, gate_no, t)
         st, approver = self._approve_checks(ctx, gate_no)
         audit_text = redact(user_confirmation, MAX_CONFIRMATION_AUDIT)
         with self._locked(ctx):
@@ -422,6 +426,29 @@ class Planner:
                 "user_confirmation": audit_text})
             self._advance(ctx)
         return self._view(ctx)
+
+    def _check_gate_text(self, ctx: _Ctx, gate_no: int, t: str) -> None:
+        """Lời duyệt tự nhiên ("duyệt", "ok", "hoàn tất"…) được nhận khi run đang chờ đúng cổng này. Từ chối khi:
+        không có ý đồng ý; nêu cổng khác; nêu mã không thuộc run; hoặc có >1 run đang chờ cổng mà câu không nêu mã."""
+        wc = ctx.run.work_code.lower()
+        own = {wc} | {(s.task_code or "").lower() for s in ctx.steps.values() if s.task_code}
+
+        def reject(why: str, msg: str) -> None:
+            self._event(ctx, "gate_approve_rejected", {"gate_no": gate_no, "reason": why})
+            raise PlannerError(msg)
+
+        if not _APPROVE_WORD.search(t):
+            reject("thiếu ý đồng ý", f"Cần xác nhận của người dùng là duyệt cổng {gate_no} của {ctx.run.work_code}")
+        if any(int(n) != gate_no for n in _GATE_NO.findall(t)):
+            reject("nêu cổng khác", f"Câu xác nhận nêu cổng khác với cổng {gate_no} đang chờ; không duyệt")
+        codes = {c.lower() for c in _CODE.findall(t)}
+        if codes - own:
+            reject("nêu mã khác", f"Câu xác nhận nêu mã không thuộc {ctx.run.work_code}; không duyệt")
+        waiting = [r for r in self.store.active_runs() if r.state.startswith("WAIT_GATE_")]
+        if len(waiting) > 1 and not codes & own:
+            reject("nhiều run đang chờ, thiếu mã",
+                   "Có nhiều run đang chờ duyệt cổng: cần nêu mã đầu mục ("
+                   + ", ".join(sorted(r.work_code for r in waiting)) + ")")
 
     # =============================================================== hủy run / gắn việc có sẵn
     def _owner_only(self, ctx: _Ctx, what: str) -> None:

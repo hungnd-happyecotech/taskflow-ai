@@ -199,6 +199,37 @@ def test_t2_invalid_definition_reports_error_and_start_refuses(fake, db, tmp_pat
     assert fake.writes == []
 
 
+def test_bundled_workflow_is_found_by_name_and_is_valid(fake, db, monkeypatch):
+    monkeypatch.delenv("TASKFLOW_AI_WORKFLOWS", raising=False)
+    from taskflow_ai.planner import definition as dfn
+    for ref in ("feature", "feature.json"):
+        d = dfn.load_file(ref)
+        assert d["name"] == "feature" and not [i for i in dfn.validate(d) if i.level == "error"]
+
+
+def test_workflow_dir_env_overrides_bundled_and_bad_names_are_refused(tmp_path, monkeypatch):
+    from taskflow_ai.planner import definition as dfn
+    own = base_def() | {"name": "feature", "version": "own-1"}
+    write_def(tmp_path, own, "feature.json")
+    monkeypatch.setenv("TASKFLOW_AI_WORKFLOWS", str(tmp_path))
+    assert dfn.load_file("feature")["version"] == "own-1"
+    with pytest.raises(dfn.DefinitionError, match="Không tìm thấy quy trình 'missing'"):
+        dfn.load_file("missing")
+    with pytest.raises(dfn.DefinitionError):
+        dfn.load_file("..")
+
+
+def test_null_assignee_defaults_to_runner_with_warning(fake, db, tmp_path):
+    """assignee: null (tường minh) = chưa giao ⇒ mặc định chủ token, chỉ cảnh báo; thiếu khóa vẫn là lỗi (gõ sót)."""
+    d = base_def()
+    d["steps"][2]["assignee"] = None                       # d3 (đang giao u-ba) → null
+    p = planner_for(fake, db)
+    plan = preview_def(p, write_def(tmp_path, d))
+    assert not plan.errors, plan.errors
+    assert "ASSIGNEE_DEFAULTED" in {i.code for i in plan.issues}
+    assert next(s for s in plan.steps if s.step_id == "d3").assignee_id == p.actor
+
+
 # ================================================================== T3: role tường minh
 def role_def():
     return {"schema": 1, "name": "roles", "version": "1", "steps": [
