@@ -1,6 +1,6 @@
 {
   "name": "taskflow-ai",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Lập và chạy quy trình công việc trên HRM/TaskFlow: kế hoạch nháp, chốt, cổng duyệt, việc phê duyệt, tự hoàn thành việc đã qua. Gồm MCP server taskflow-ai, skill taskflow-plan và quy trình mẫu 'feature' (chức năng mới), 'bugfix' (xử lý lỗi).",
   "author": {
     "name": "Happy Ecotech"
