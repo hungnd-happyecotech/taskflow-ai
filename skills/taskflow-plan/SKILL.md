@@ -1,18 +1,21 @@
 ---
 name: taskflow-plan
-description: Lập và chạy quy trình công việc trên HRM/TaskFlow bằng MCP taskflow-ai từ file định nghĩa có version (mặc định quy trình 'feature'). Dùng khi người dùng muốn lên kế hoạch/tạo việc theo quy trình cho một mã đầu mục (vd DA001-507), chốt kế hoạch, duyệt cổng, chạy tiếp, hủy hoặc nối run vào việc đã có.
+description: Lập và chạy quy trình công việc trên HRM/TaskFlow bằng MCP taskflow-ai từ file định nghĩa có version (quy trình 'feature' cho chức năng mới, 'bugfix' cho xử lý lỗi). Dùng khi người dùng muốn lên kế hoạch/tạo việc theo quy trình cho một mã đầu mục (vd DA001-507), chốt kế hoạch, duyệt cổng, chạy tiếp, hủy hoặc nối run vào việc đã có.
 ---
 
 # taskflow-plan
 
 Quy trình là file JSON có version. MCP `taskflow-ai` chỉ thực thi **bản chụp** của file lúc `plan_start`; sửa file hay mẫu HRM sau đó không ảnh hưởng run đang chạy.
 
-- Quy trình đi kèm: `feature` (Lập kế hoạch → Cổng 1 → Phê duyệt kế hoạch → Code và kiểm thử → Cổng 2).
+- Quy trình đi kèm:
+  - `feature` – phát triển chức năng: Lập kế hoạch → Cổng 1 → Phê duyệt kế hoạch → Code và kiểm thử → Cổng 2.
+  - `bugfix` – xử lý lỗi trong ngày: Lập kế hoạch xử lý lỗi (tiếp nhận, tái hiện bằng test, nguyên nhân gốc, rủi ro) → Cổng 1 → Sửa lỗi và kiểm thử (sửa đúng nguyên nhân gốc, quét lỗi cùng mẫu, rà soát) → Cổng 2 → Đẩy mã.
+  - Người dùng nói "lỗi", "bug", "vá", "sửa lỗi" → dùng `bugfix`; còn lại mặc định `feature`. Không chắc thì hỏi.
 - Quy trình riêng: đặt file `<tên>.json` vào thư mục khai báo ở biến `TASKFLOW_AI_WORKFLOWS` (tùy chọn "Thư mục quy trình riêng" của plugin); file cùng tên ở đó được ưu tiên hơn bộ đi kèm.
 
 ## Chạy một quy trình
-1. Hỏi người dùng mã đầu mục (`work_code`) nếu chưa có; ngày áp dụng mặc định hôm nay; quy trình mặc định `feature`.
-2. `plan_preview(work_code, apply_date, definition_path="feature")` → đọc `issues`; còn `error` thì báo người dùng/sửa file, không `plan_start`.
+1. Hỏi người dùng mã đầu mục (`work_code`) nếu chưa có; ngày áp dụng mặc định hôm nay; chọn quy trình như trên.
+2. `plan_preview(work_code, apply_date, definition_path="<tên quy trình>")` → đọc `issues`; còn `error` thì báo người dùng/sửa file, không `plan_start`.
 3. `plan_start(plan_id, plan_hash, request_id)` → run ở `DRAFT_PLAN` (chưa ghi HRM).
 4. Soạn nội dung cho **mọi** bước (kể cả cổng và việc phê duyệt) bằng `plan_submit_content`. Việc "Phê duyệt" là bản tóm tắt ngắn các chức năng sẽ làm; cổng là mô tả kế hoạch/kết quả để duyệt.
 5. Người dùng chốt ("chốt", "ok chốt kế hoạch"…) → `plan_confirm`: tạo việc giai đoạn 1; nếu người chạy là người duyệt Cổng 1 thì chốt = duyệt luôn Cổng 1, hoàn thành các việc đã qua và tạo bước kế.

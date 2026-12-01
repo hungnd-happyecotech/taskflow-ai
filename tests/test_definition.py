@@ -203,8 +203,14 @@ def test_bundled_workflow_is_found_by_name_and_is_valid(fake, db, monkeypatch):
     monkeypatch.delenv("TASKFLOW_AI_WORKFLOWS", raising=False)
     from taskflow_ai.planner import definition as dfn
     for ref in ("feature", "feature.json"):
-        d = dfn.load_file(ref)
-        assert d["name"] == "feature" and not [i for i in dfn.validate(d) if i.level == "error"]
+        assert dfn.load_file(ref)["name"] == "feature"
+    names = sorted(f.stem for f in dfn.BUNDLED_DIR.glob("*.json"))
+    assert {"feature", "bugfix"} <= set(names)
+    for name in names:                                   # mọi quy trình đi kèm: tên khớp file, không lỗi, đủ 2 cổng
+        d = dfn.load_file(name)
+        assert d["name"] == name and not [i for i in dfn.validate(d) if i.level == "error"], name
+        flat = dfn.flatten(d, DATE, "u-dev")
+        assert sorted(s.gate_no for s in flat if s.is_gate) == [1, 2], name
 
 
 def test_workflow_dir_env_overrides_bundled_and_bad_names_are_refused(tmp_path, monkeypatch):

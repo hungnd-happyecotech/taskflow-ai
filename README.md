@@ -10,7 +10,8 @@ Gói gồm 3 phần, cài cùng lúc bằng plugin Claude Code:
 |---|---|---|
 | MCP server `taskflow-ai` | `taskflow_ai/`, `.mcp.json` | 10 tool `plan_*` gọi HRM, lưu trạng thái run |
 | Skill `taskflow-plan` | `skills/taskflow-plan/SKILL.md` | Hướng dẫn agent chạy quy trình: nháp → chốt → cổng → xong |
-| Quy trình mẫu `feature` | `taskflow_ai/workflows/feature.json` | Lập kế hoạch → Cổng 1 → Phê duyệt → Code và kiểm thử → Cổng 2 |
+| Quy trình mẫu `feature` | `taskflow_ai/workflows/feature.json` | Phát triển chức năng: Lập kế hoạch → Cổng 1 → Phê duyệt → Code và kiểm thử → Cổng 2 |
+| Quy trình mẫu `bugfix` | `taskflow_ai/workflows/bugfix.json` | Xử lý lỗi trong ngày: Lập kế hoạch xử lý lỗi (tái hiện, nguyên nhân gốc) → Cổng 1 → Sửa lỗi và kiểm thử → Cổng 2 |
 
 Gói **không** kèm quy trình điều phối agent (leader/worker) của từng người: nó chỉ tạo và theo dõi việc trên HRM.
 
@@ -51,6 +52,7 @@ Yêu cầu: Claude Code ≥ 2.1.275, [uv](https://docs.astral.sh/uv/getting-star
    - Người phê duyệt hoàn thành việc đó trên HRM → nói `tiếp tục` → tạo giai đoạn 2, dừng ở Cổng 2.
    - `duyệt` (hoặc "ok", "hoàn tất") → duyệt Cổng 2, hoàn thành các việc còn lại, run `DONE`.
    - Làm lại từ đầu: `hủy run DA014-723` (không xóa gì trên HRM; xóa việc đã tạo bằng tay nếu cần).
+   - Xử lý lỗi: `bắt đầu DA014-800 theo quy trình bugfix` (không có bước "Phê duyệt": duyệt Cổng 1 là tạo luôn giai đoạn sửa).
 
 Cập nhật bản mới: `claude plugin update taskflow-ai@happyecotech` rồi khởi động lại. Gỡ: `claude plugin uninstall taskflow-ai`.
 

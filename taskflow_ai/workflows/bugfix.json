@@ -1,0 +1,270 @@
+{
+  "schema": 1,
+  "name": "bugfix",
+  "version": "2026.12.01-1",
+  "title_format": "{name} - {work_code} - {root_title}",
+  "steps": [
+    {
+      "key": "plan",
+      "name": "Lập kế hoạch xử lý lỗi",
+      "role": "task",
+      "assignee": "runner",
+      "description": "Tiếp nhận, tái hiện, chứng minh nguyên nhân gốc, đánh giá rủi ro và hoàn thành Cổng 1 trước khi trình cấp trên.",
+      "priority": 2,
+      "task_type": 0,
+      "radius": 50,
+      "status_id": "6ec4506f-f3b9-48b4-bb1d-bc78d78c27c8",
+      "sort_order": 0,
+      "tags": "Leader;AI hỗ trợ",
+      "start": {
+        "day": 0,
+        "time": "08:00"
+      },
+      "due": {
+        "day": 0,
+        "time": "11:00"
+      },
+      "children": [
+        {
+          "key": "plan.intake",
+          "name": "Tiếp nhận lỗi và thu thập bằng chứng",
+          "role": "task",
+          "assignee": "runner",
+          "description": "Ghi triệu chứng, bước tái hiện, môi trường, log, mức độ ảnh hưởng và mở sổ theo dõi.",
+          "priority": 2,
+          "task_type": 0,
+          "radius": 50,
+          "status_id": "6ec4506f-f3b9-48b4-bb1d-bc78d78c27c8",
+          "sort_order": 0,
+          "tags": "Leader;AI hỗ trợ",
+          "start": {
+            "day": 0,
+            "time": "08:00"
+          },
+          "due": {
+            "day": 0,
+            "time": "08:30"
+          }
+        },
+        {
+          "key": "plan.repro",
+          "name": "Tái hiện lỗi bằng bài kiểm tra",
+          "role": "task",
+          "assignee": "runner",
+          "description": "AI cài đặt viết test/script tái hiện ổn định ở trạng thái đỏ. Không tái hiện được thì dừng, yêu cầu bổ sung thông tin.",
+          "priority": 2,
+          "task_type": 0,
+          "radius": 50,
+          "status_id": "6ec4506f-f3b9-48b4-bb1d-bc78d78c27c8",
+          "sort_order": 1,
+          "tags": "Leader;AI hỗ trợ",
+          "start": {
+            "day": 0,
+            "time": "08:30"
+          },
+          "due": {
+            "day": 0,
+            "time": "09:00"
+          }
+        },
+        {
+          "key": "plan.rootcause",
+          "name": "Phân tích độc lập và chứng minh nguyên nhân gốc",
+          "role": "task",
+          "assignee": "runner",
+          "description": "Claude và Codex/Antigravity phân tích độc lập, chỉ đọc. Leader đối chiếu chứng cứ file:dòng/log, chạy giả thuyết; tối đa 2 vòng, chưa chứng minh được phải báo lại.",
+          "priority": 2,
+          "task_type": 0,
+          "radius": 50,
+          "status_id": "6ec4506f-f3b9-48b4-bb1d-bc78d78c27c8",
+          "sort_order": 2,
+          "tags": "Leader;AI hỗ trợ",
+          "start": {
+            "day": 0,
+            "time": "09:00"
+          },
+          "due": {
+            "day": 0,
+            "time": "10:00"
+          }
+        },
+        {
+          "key": "plan.risk",
+          "name": "Đánh giá rủi ro và lập kế hoạch sửa",
+          "role": "task",
+          "assignee": "runner",
+          "description": "Hai AI đánh giá rủi ro độc lập. Leader hợp nhất, đánh giá ảnh hưởng lan truyền, phân chia file và gắn test cho từng rủi ro.",
+          "priority": 2,
+          "task_type": 0,
+          "radius": 50,
+          "status_id": "6ec4506f-f3b9-48b4-bb1d-bc78d78c27c8",
+          "sort_order": 3,
+          "tags": "Leader;AI hỗ trợ",
+          "start": {
+            "day": 0,
+            "time": "10:00"
+          },
+          "due": {
+            "day": 0,
+            "time": "10:30"
+          }
+        },
+        {
+          "key": "gate1",
+          "name": "CỔNG 1 – Phê duyệt nguyên nhân gốc và kế hoạch sửa",
+          "role": "gate",
+          "gate_no": 1,
+          "assignee": "runner",
+          "description": "Leader xác nhận nguyên nhân gốc có chứng cứ, phạm vi sửa tối thiểu, kiểm thử và rủi ro. Không đạt thì quay lại phân tích.",
+          "priority": 2,
+          "task_type": 0,
+          "radius": 50,
+          "status_id": "6ec4506f-f3b9-48b4-bb1d-bc78d78c27c8",
+          "sort_order": 4,
+          "tags": "Leader;AI hỗ trợ",
+          "start": {
+            "day": 0,
+            "time": "10:30"
+          },
+          "due": {
+            "day": 0,
+            "time": "11:00"
+          }
+        }
+      ]
+    },
+    {
+      "key": "fix",
+      "name": "Sửa lỗi và kiểm thử",
+      "role": "task",
+      "assignee": "runner",
+      "description": "Chỉ thực hiện sau khi phê duyệt. Leader điều phối AI sửa đúng nguyên nhân gốc, kiểm thử hồi quy, rà soát chéo, Cổng 2 và đẩy mã.",
+      "priority": 2,
+      "task_type": 0,
+      "radius": 50,
+      "status_id": "6ec4506f-f3b9-48b4-bb1d-bc78d78c27c8",
+      "sort_order": 1,
+      "tags": "Leader;AI hỗ trợ",
+      "start": {
+        "day": 0,
+        "time": "11:00"
+      },
+      "due": {
+        "day": 0,
+        "time": "17:30"
+      },
+      "children": [
+        {
+          "key": "fix.tdd",
+          "name": "Viết kiểm thử rủi ro và sửa đúng nguyên nhân gốc",
+          "role": "task",
+          "assignee": "runner",
+          "description": "Giữ test tái hiện lỗi ở trạng thái đỏ trước khi sửa; thêm test cho rủi ro; AI sửa tối thiểu theo nguyên nhân gốc, không sửa lan man.",
+          "priority": 2,
+          "task_type": 0,
+          "radius": 50,
+          "status_id": "6ec4506f-f3b9-48b4-bb1d-bc78d78c27c8",
+          "sort_order": 0,
+          "tags": "Leader;AI hỗ trợ",
+          "start": {
+            "day": 0,
+            "time": "11:00"
+          },
+          "due": {
+            "day": 0,
+            "time": "14:00"
+          }
+        },
+        {
+          "key": "fix.scan",
+          "name": "Quét lỗi cùng mẫu, tích hợp và kiểm tra tự động",
+          "role": "task",
+          "assignee": "runner",
+          "description": "Quét các vị trí có cùng mẫu lỗi, chạy test phần liên quan; Leader gộp mã, hệ thống kiểm tra cú pháp, kiểu, test, an toàn, phạm vi.",
+          "priority": 2,
+          "task_type": 0,
+          "radius": 50,
+          "status_id": "6ec4506f-f3b9-48b4-bb1d-bc78d78c27c8",
+          "sort_order": 1,
+          "tags": "Leader;AI hỗ trợ",
+          "start": {
+            "day": 0,
+            "time": "14:00"
+          },
+          "due": {
+            "day": 0,
+            "time": "14:45"
+          }
+        },
+        {
+          "key": "fix.review",
+          "name": "Rà soát chéo và khắc phục góp ý",
+          "role": "task",
+          "assignee": "runner",
+          "description": "Leader và AI khác mô hình rà soát độc lập, đối chiếu nguyên nhân gốc và sổ rủi ro. Sửa tối đa 2 vòng; quá giới hạn thì báo.",
+          "priority": 2,
+          "task_type": 0,
+          "radius": 50,
+          "status_id": "6ec4506f-f3b9-48b4-bb1d-bc78d78c27c8",
+          "sort_order": 2,
+          "tags": "Leader;AI hỗ trợ",
+          "start": {
+            "day": 0,
+            "time": "14:45"
+          },
+          "due": {
+            "day": 0,
+            "time": "15:30"
+          }
+        },
+        {
+          "key": "gate2",
+          "name": "Kiểm thử thực tế và CỔNG 2 – Xác nhận lỗi đã hết",
+          "role": "gate",
+          "gate_no": 2,
+          "assignee": "runner",
+          "description": "Agent độc lập tái hiện bước lỗi ban đầu trên bản sửa, chạy toàn bộ test và ca liền kề. Leader chạy lại lệnh then chốt, xem bằng chứng và xác nhận. Chưa đạt thì quay lại phân tích/sửa.",
+          "priority": 2,
+          "task_type": 0,
+          "radius": 50,
+          "status_id": "6ec4506f-f3b9-48b4-bb1d-bc78d78c27c8",
+          "sort_order": 3,
+          "tags": "Leader;AI hỗ trợ",
+          "start": {
+            "day": 0,
+            "time": "15:30"
+          },
+          "due": {
+            "day": 0,
+            "time": "16:45"
+          }
+        },
+        {
+          "key": "fix.ship",
+          "name": "Đẩy mã và đóng sổ theo dõi",
+          "role": "task",
+          "assignee": "runner",
+          "description": "Chỉ sau Cổng 2: đẩy mã nối tiếp không ghi đè, lưu nguyên nhân gốc, biện pháp phòng tránh; bổ sung quy tắc kiểm tra nếu lỗi từng lọt cổng.",
+          "priority": 2,
+          "task_type": 0,
+          "radius": 50,
+          "status_id": "6ec4506f-f3b9-48b4-bb1d-bc78d78c27c8",
+          "sort_order": 4,
+          "tags": "Leader;AI hỗ trợ",
+          "start": {
+            "day": 0,
+            "time": "16:45"
+          },
+          "due": {
+            "day": 0,
+            "time": "17:30"
+          }
+        }
+      ]
+    }
+  ],
+  "source": {
+    "template_id": "4ca9417c-e74f-49c8-8d35-6339fa4462bc",
+    "exported_sha256": "f4dca17a"
+  }
+}
