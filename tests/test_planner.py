@@ -71,7 +71,22 @@ def test_preview_flags_missing_parent_gate_and_assignee(db):
     f = FakeHrm(items)
     plan = planner_for(f, db).preview("DA999-1", "tpl-1", "2026-12-01")
     codes = {i.code for i in plan.issues if i.level == "error"}
-    assert {"PARENT_NOT_FOUND", "NO_GATE", "NO_ASSIGNEE"} <= codes
+    assert {"PARENT_NOT_FOUND", "NO_GATE"} <= codes
+    assert "NO_ASSIGNEE" not in codes                      # chưa có người nhận ⇒ mặc định chủ token (cảnh báo)
+
+
+def test_unassigned_steps_default_to_token_owner_including_gates(db):
+    items = preview_fixture()
+    for i in items:
+        if i["templateDetailId"] in ("d1", "d1g"):
+            i["assigneeId"] = i["assigneeName"] = None
+    f = FakeHrm(items)
+    plan = planner_for(f, db, "u-dev").preview(WORK, "tpl-1", "2026-12-01")
+    by = {s.step_id: s for s in plan.steps}
+    assert by["d1"].assignee_id == "u-dev" and by["d1g"].assignee_id == "u-dev"
+    assert by["d2"].assignee_id == "u-dev" and by["d3"].assignee_id == "u-ba"       # đã có người nhận thì giữ nguyên
+    assert not plan.errors
+    assert {i.code for i in plan.issues if i.level == "warning"} >= {"ASSIGNEE_DEFAULTED"}
 
 
 def test_start_refuses_plan_with_errors(db):
@@ -96,7 +111,7 @@ def test_start_creates_first_item_and_children_then_stops_at_gate1(fake, db):
     assert run.state == "WAIT_GATE_1"
     assert created_steps(fake) == ["d1", "d1a", "d1g"]
     root = task_by_step(fake, "d1")
-    assert root["parentTaskId"] == fake.parent_id and root["assigneeId"] == "u-dev"
+    assert root["templateTaskId"] == fake.parent_id and not root.get("parentTaskId") and root["assigneeId"] == "u-dev"
     assert task_by_step(fake, "d1a")["parentTaskId"] == root["id"]
     assert fake.write_count("/api/task/update-status") == 0
 
@@ -155,15 +170,15 @@ def test_external_content_stays_internal_draft_until_complete_and_gate2(fake, db
     assert created_steps(fake)[-2:] == ["d4", "d4g"]
 
 
-def test_own_content_published_after_gate1_but_draft_before(fake, db):
+def test_own_content_published_as_soon_as_task_exists_others_stay_draft(fake, db):
     p, _, run = started(fake, db)
     p.submit_content(run.run_id, "d1a", 0, [{"heading": "Đặc tả", "text": "nội dung"}])
-    assert fake.write_count("/api/attachment/create") == 0          # trước cổng 1: nháp
-    fake.complete(task_by_step(fake, "d1g")["id"], by="u-lead")
-    p.resume(run.run_id)
-    t = task_by_step(fake, "d1a")
+    t = task_by_step(fake, "d1a")                                   # việc của chính chủ run: đăng ngay, không chờ Cổng 1
     assert [a["entityId"] for a in fake.attachments.values()] == [t["id"]]
     assert next(iter(fake.attachments.values()))["fileGroup"] == 1
+    fake.complete(task_by_step(fake, "d1g")["id"], by="u-lead")
+    p.resume(run.run_id)
+    assert len(fake.attachments) == 1                               # resume không đăng thêm/trùng
 
 
 # ---------------------------------------------------------------- A4: cổng 2 → publish toàn bộ
@@ -210,8 +225,7 @@ def test_submit_content_revision_conflict_and_schema(fake, db):
         p.submit_content(run.run_id, "d1a", 1, [])
     with pytest.raises(PlannerError, match="step"):
         p.submit_content(run.run_id, "nope", 0, [{"heading": "a", "text": "b"}])
-    with pytest.raises(PlannerError, match="cổng"):
-        p.submit_content(run.run_id, "d1g", 0, [{"heading": "a", "text": "b"}])
+    p.submit_content(run.run_id, "d1g", 0, [{"heading": "a", "text": "b"}])   # Cổng nhận nội dung mô tả kế hoạch
 
 
 def test_revised_content_replaces_attachment(fake, db):
@@ -378,7 +392,7 @@ def test_audit_log_is_append_only_and_records_hrm_writes(fake, db):
 def test_hrm_error_response_recorded_not_crash(fake, db):
     p = planner_for(fake, db)
     plan = p.preview(WORK, "tpl-1", "2026-12-01")
-    fake.preview_items[0]["title"] = ""           # HRM sẽ trả lỗi: tiêu đề bắt buộc
+    fake.preview_items[1]["title"] = ""           # việc con (không có tiền tố): HRM trả lỗi tiêu đề bắt buộc
     plan = p.preview(WORK, "tpl-1", "2026-12-01")
     run = p.start(plan.plan_id, plan.plan_hash, request_id="r")
     assert run.last_error and "Tiêu đề công việc bắt buộc" in run.last_error

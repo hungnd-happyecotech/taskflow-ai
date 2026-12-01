@@ -8,6 +8,8 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field
 
 GATE_RE = re.compile(r"(?i)\b(?:cổng|cong|gate)\s*(\d+)")
+# Việc 'Phê duyệt …' (không phải Cổng): sau Cổng 1 được tạo, và việc sau nó chỉ được tạo khi nó hoàn thành.
+APPROVAL_RE = re.compile(r"(?i)\b(?:phê\s*duyệt|phe\s*duyet|approval|approve)\b")
 
 
 class Issue(BaseModel):
@@ -28,6 +30,7 @@ class PlanStep(BaseModel):
     sort_order: int = 0
     is_gate: bool = False
     gate_no: int | None = None
+    is_approval: bool = False         # việc gốc 'Phê duyệt …' (không phải Cổng): chặn việc sau tới khi hoàn thành
     priority: int | None = None
     tags: str = ""
     # Trường lấy từ preview (TaskApplyItem) để mang sang POST /task/create (C07/C08)
@@ -51,6 +54,7 @@ class Plan(BaseModel):
     template_fingerprint: str | None = None   # hash nội dung mẫu (R08), không chỉ số version
     apply_date: str
     parent_task_id: str | None = None
+    parent_title: str | None = None   # tên task đầu mục (công việc gốc): tiền tố tên các việc cha được tạo
     project_id: str | None = None
     steps: list[PlanStep]
     gates: dict[int, str]             # gate_no -> step_id
@@ -77,6 +81,7 @@ class StepState(BaseModel):
     task_code: str | None = None
     external: bool = False
     completed: bool = False
+    auto_completed: bool = False         # planner đã đặt hoàn thành (việc đã qua của chính chủ run, không phải cổng)
     content: list[ContentSection] = Field(default_factory=list)
     content_rev: int = 0
     content_hash: str | None = None

@@ -167,7 +167,7 @@ def test_c05_c06_c07_c08_create_payload_matches_hrm_dto_and_preview(fake, db):
         assert "name" not in body and "templateDetailId" not in body
     t = task_by_step(fake, "d1")
     p = prev["d1"]
-    assert t["title"] == p["title"] and t["statusId"] == TODO                 # C05/C06/C07
+    assert t["title"] == f"{p['title']} - {WORK} - Đầu mục" and t["statusId"] == TODO   # C05/C06/C07 (việc cha: hậu tố mã - tên gốc)
     assert t["description"] == p["description"] and t["taskType"] == p["taskType"]
     assert t["estimatedHours"] == 4.5 and t["sortOrder"] == p["sortOrder"]     # C08
     assert t["followerIds"] == ["u-ba"] and t["taskPositions"] == [{"positionId": "pos-1"}]

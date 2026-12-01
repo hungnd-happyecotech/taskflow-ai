@@ -55,7 +55,9 @@ class HrmClient:
     def __init__(self, base_url: str, token: str, *, refresh_token: str | None = None,
                  identity: str | None = None, actor_id: str | None = None,
                  transport: httpx.BaseTransport | None = None, max_retries: int = 3,
-                 timeout: float = 30.0, sleep: Callable[[float], None] = time.sleep):
+                 timeout: float = 30.0, sleep: Callable[[float], None] = time.sleep,
+                 on_tokens: Callable[[str, str | None], None] | None = None):
+        self._on_tokens = on_tokens          # gọi sau mỗi lần refresh thành công: HRM xoay vòng refresh token ⇒ phải ghi bền
         self._token = token
         self._refresh = refresh_token
         self._identity = identity
@@ -133,6 +135,13 @@ class HrmClient:
                  headers: dict | None = None, **kw: Any) -> Any:
         idempotent = not (write and method == "POST")
         attempt = 0
+        if not self._token and not refreshed:          # chưa có access token (chỉ có refresh token): refresh TRƯỚC, không gửi "Bearer " rỗng
+            if not (self._refresh and self._identity):
+                raise HrmAuthError("Thiếu access token và không có refresh token + identity; cần đăng nhập lại")
+            self._do_refresh()
+            if path != "/api/auth/me":
+                self.me()
+            refreshed = True
         while True:
             try:
                 resp = self._http.request(method, path, headers={"Authorization": f"Bearer {self._token}",
@@ -197,6 +206,8 @@ class HrmClient:
         self._token = data.get("token") or data.get("accessToken") or self._token
         self._refresh = data.get("refreshToken") or self._refresh
         self._me = None                      # token đổi ⇒ tra lại danh tính từ /auth/me
+        if self._on_tokens:                  # ghi bền TRƯỚC khi dùng token mới: mất cặp này là mất đăng nhập
+            self._on_tokens(self._token, self._refresh)
 
     # ---- template (đọc) ----------------------------------------------
     def template_get_all(self, keyword: str | None = None) -> list[dict]:

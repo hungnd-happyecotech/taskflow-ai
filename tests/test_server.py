@@ -11,7 +11,8 @@ from taskflow_ai import server as srv
 from tests.fake_hrm import COMPLETE, FakeHrm, preview_fixture
 from tests.test_planner import WORK, client_for, planner_for
 
-TOOLS = {"plan_preview", "plan_start", "plan_status", "plan_submit_content", "plan_resume", "plan_approve_gate"}
+TOOLS = {"plan_preview", "plan_start", "plan_confirm", "plan_status", "plan_submit_content", "plan_resume",
+         "plan_approve_gate"}
 
 
 def call(server, name, args, expect_error=False):
@@ -67,6 +68,8 @@ def test_full_flow_over_mcp(fake, tmp_path):
     assert dry["dry_run"] and fake.writes == []
     run = call(s, "plan_start", {"plan_id": plan["plan_id"], "plan_hash": plan["plan_hash"],
                                  "request_id": "request-0001"})
+    assert run["state"] == "DRAFT_PLAN" and fake.writes == []         # mặc định: kế hoạch nháp, chưa ghi HRM
+    run = call(s, "plan_confirm", {"run_id": run["run_id"]})
     assert run["state"] == "WAIT_GATE_1"
     st = call(s, "plan_status", {"run_id": run["run_id"]})
     assert st["state"] == "WAIT_GATE_1"
@@ -81,7 +84,8 @@ def test_approve_gate_tool_needs_explicit_confirmation_and_right_person(fake, tm
     plan = call(s_dev, "plan_preview", {"work_code": WORK, "template_id": "tpl-1", "apply_date": "2026-12-01"})
     run = call(s_dev, "plan_start", {"plan_id": plan["plan_id"], "plan_hash": plan["plan_hash"],
                                      "request_id": "request-0001"})
-    args = {"run_id": run["run_id"], "gate_no": 1,
+    run = call(s_dev, "plan_confirm", {"run_id": run["run_id"]})
+    args ={"run_id": run["run_id"], "gate_no": 1,
             "user_confirmation": "Tôi duyệt Cổng 1 của DA001-507, đồng ý chuyển tiếp"}
     msg = call(s_dev, "plan_approve_gate", args, True)       # u-dev không phải người duyệt
     assert "u-lead" in msg
@@ -114,6 +118,7 @@ def test_planner_built_lazily_from_env(monkeypatch, tmp_path):
     monkeypatch.setenv("HRM_BASE_URL", "https://hrm.test")
     monkeypatch.setenv("HRM_TOKEN", "tok-u-dev")
     monkeypatch.setenv("TASKFLOW_AI_DB", str(tmp_path / "x.db"))
+    monkeypatch.setenv("TASKFLOW_AI_AUTH", str(tmp_path / "auth.json"))     # không đọc ~/.taskflow-ai/auth.json thật
     monkeypatch.setenv("HRM_COMPLETE_STATUS_ID", COMPLETE)
     p = srv.planner_from_env()
     assert p.complete_status_id == COMPLETE
@@ -138,8 +143,9 @@ def elicit_call(server, args, handler, expect_error=False, mode="legacy"):
 def started_via_mcp(fake, tmp_path):
     s = make_server(fake, tmp_path)
     plan = call(s, "plan_preview", {"work_code": WORK, "template_id": "tpl-1", "apply_date": "2026-12-01"})
-    return call(s, "plan_start", {"plan_id": plan["plan_id"], "plan_hash": plan["plan_hash"],
-                                  "request_id": "request-0001"})
+    run = call(s, "plan_start", {"plan_id": plan["plan_id"], "plan_hash": plan["plan_hash"],
+                                 "request_id": "request-0001"})
+    return call(s, "plan_confirm", {"run_id": run["run_id"]})
 
 
 def test_elicitation_accept_approves_without_any_confirmation_text(fake, tmp_path):

@@ -134,8 +134,8 @@ def test_r08_accept_rebuilds_snapshot_for_uncreated_steps_and_keeps_created_ones
     assert names["d2"] == "Việc 2: Phát triển (bản mới)" and names["d1"] == "Việc 1: Phân tích"
     fake.complete(task_by_step(fake, "d1g")["id"], by="u-lead")
     p.resume(run.run_id)
-    assert task_by_step(fake, "d2")["title"] == "Việc 2: Phát triển (bản mới)"
-    assert task_by_step(fake, "d1")["id"] == d1_task and task_by_step(fake, "d1")["title"] == "Việc 1: Phân tích"
+    assert task_by_step(fake, "d2")["title"] == f"Việc 2: Phát triển (bản mới) - {WORK} - Đầu mục"
+    assert task_by_step(fake, "d1")["id"] == d1_task and task_by_step(fake, "d1")["title"] == f"Việc 1: Phân tích - {WORK} - Đầu mục"
 
 
 def test_r08_accept_refuses_new_snapshot_with_invalid_assignee(fake, db):

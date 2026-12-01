@@ -36,7 +36,7 @@ STATUSES = {
 }
 WRITE_PATHS = ("/api/task/create", "/api/task/update-status", "/api/attachment/create",
                "/api/attachment/delete")
-_HASH_FIELDS = ("title", "description", "projectId", "parentTaskId", "assigneeId", "reporterId", "statusId",
+_HASH_FIELDS = ("title", "description", "projectId", "parentTaskId", "templateTaskId", "assigneeId", "reporterId", "statusId",
                 "priority", "taskType", "startDate", "dueDate", "estimatedHours", "tags")
 
 
@@ -181,6 +181,14 @@ class FakeHrm:
             return fail("Tiêu đề công việc bắt buộc", 400)
         if body.get("statusId") not in self.statuses:
             return fail("StatusId không hợp lệ", 400)
+        if body.get("templateTaskId"):                 # H TaskGroupQueryExtensions.ValidateTemplateTask (TaskService.cs:937)
+            grp = self.tasks.get(body["templateTaskId"])
+            if body.get("parentTaskId"):
+                return fail("Công việc con không thể thuộc nhóm công việc", 400)
+            if not grp:
+                return fail("Nhóm công việc không tồn tại", 400)
+            if grp.get("parentTaskId"):
+                return fail("Nhóm công việc phải là công việc gốc", 400)
         h = payload_hash(body)
         if key:
             prior = next((t for t in self.tasks.values() if t.get("_key") == key), None)

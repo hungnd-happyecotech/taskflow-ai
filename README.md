@@ -85,11 +85,22 @@ url = "http://127.0.0.1:8000/mcp"
 
 `plan_preview` → `plan_start` (nên `dry_run=true` trước) → `plan_submit_content` → `plan_resume` → `plan_approve_gate`; `plan_status` để xem.
 
+## Đăng nhập tự duy trì
+
+HRM xoay vòng refresh token (dùng một lần). Server ghi cặp token mới vào `~/.taskflow-ai/auth.json` (0600, đổi bằng
+`TASKFLOW_AI_AUTH`) sau mỗi lần refresh, nên chỉ cần cấp refresh token **một lần** (`HRM_REFRESH_TOKEN` + `HRM_IDENTITY`,
+không cần `HRM_TOKEN`); các lần khởi động sau tự dùng cặp đã xoay vòng. Cấp refresh token MỚI (khác hạt giống cũ) thì bản
+đã lưu bị bỏ; cấp `HRM_TOKEN` tường minh thì không dùng file. Hết hạn cả access lẫn refresh mới phải đăng nhập lại.
+
 ## Vòng đời và cổng
 
 ```
 plan_preview (không ghi HRM)
-      │  plan_start
+      │  plan_start (mặc định draft=true: chỉ lưu SQLite, KHÔNG ghi HRM)
+      ▼
+ DRAFT_PLAN  ◄── soạn/sửa kế hoạch (plan_submit_content), kế hoạch có thể đổi tới khi chốt
+      │  plan_confirm (người dùng đã chốt) ⇒ mới tạo việc 1 + việc con; mặc định chốt = duyệt luôn Cổng 1
+      │  khi người chạy chính là người duyệt cổng (approve_gate_1=false để dừng ở Cổng 1; cổng của người khác vẫn dừng)
       ▼
  STAGE_1_CREATED ──► WAIT_GATE_1 ──(người duyệt xác nhận)──► tạo giai đoạn kế
                                                                   │
@@ -98,6 +109,13 @@ plan_preview (không ghi HRM)
                                           WAIT_GATE_2 ──(duyệt)──► PUBLISH_ALL ──► DONE
 ```
 
+- Sau Cổng 1: nếu mẫu có việc gốc "Phê duyệt …" (không phải Cổng) thì tạo việc đó và CHỜ nó hoàn thành (`WAIT_EXTERNAL`)
+  rồi mới tạo việc sau; không có thì tạo việc sau ngay. Mọi việc cha (kể cả việc giao cho người khác như 'Phê duyệt') KHÔNG lồng dưới task đầu mục mà thuộc nhóm công việc của nó:
+  `templateTaskId` = id task đầu mục, không có `parentTaskId` (như HRM áp mẫu kiểu Group); việc con vẫn lồng qua `parentTaskId`.
+  Việc cha được tạo với tên `<tên việc> - <mã> - <tên công việc gốc>` (mã và tên gốc ghép phía sau); việc con giữ tên mẫu.
+  Qua cổng g, mọi việc đã qua của chính người chạy (trừ việc Cổng, việc 'Phê duyệt' và việc của người khác) được đặt hoàn thành
+  (việc con trước, việc cha sau) TRƯỚC khi tạo giai đoạn kế; Cổng nhận nội dung mô tả kế hoạch như việc thường.
+  `plan_start draft=false` giữ cách cũ (tạo việc 1 ngay, không qua DRAFT_PLAN).
 - Sau Cổng 1: biên bản của việc do chính bạn làm được đăng ngay; việc của người khác giữ nháp tới khi Cổng 2 duyệt.
 - **Duyệt cổng** (`plan_approve_gate`): chỉ assignee của việc cổng, bằng token của chính họ.
   Server hỏi bằng MCP elicitation (hộp thoại client hiển thị cho người dùng). Client không hỗ trợ elicitation

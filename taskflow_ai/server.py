@@ -16,6 +16,7 @@ from fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
+from .auth_store import AuthStore
 from .client import HrmClient, HrmError
 from .config import Settings, env_flag
 from .planner import Planner, PlannerError, Store
@@ -30,10 +31,16 @@ class Section(BaseModel):
     text: str = Field(max_length=20000, description="Nội dung văn bản của mục")
 
 
-def planner_from_env() -> Planner:
+def planner_from_env(transport=None) -> Planner:
     s = Settings.from_env()
+    store = AuthStore(s.auth_path)
+
+    def persist(access: str, refresh: str | None) -> None:     # refresh token xoay vòng ⇒ ghi cặp mới (0600)
+        store.save(identity=s.identity, access=access, refresh=refresh, seed=s.seed)
+
     client = HrmClient(s.base_url, s.token.get_secret_value(), timeout=s.timeout, identity=s.identity, actor_id=s.actor_id,
-                       refresh_token=s.refresh_token.get_secret_value() if s.refresh_token else None)
+                       refresh_token=s.refresh_token.get_secret_value() if s.refresh_token else None,
+                       transport=transport, on_tokens=persist if s.refresh_token else None)
     return Planner(Store(s.db_path), client, complete_status_id=s.complete_status_id)
 
 
@@ -44,8 +51,9 @@ def create_server(planner_factory: Callable[[], Planner] = planner_from_env,
     allow_text = env_flag(os.environ.get("ALLOW_TEXT_CONFIRMATION")) if allow_text_confirmation is None \
         else allow_text_confirmation
     mcp = FastMCP("taskflow-ai", instructions=(
-        "AI Task Planner cho HRM/TaskFlow. Quy trình: plan_preview → (xem issues) → plan_start dry_run=true → "
-        "plan_start. Planner tạo việc 1 + việc con rồi DỪNG ở Cổng 1. Chỉ người duyệt thật được duyệt cổng: "
+        "AI Task Planner cho HRM/TaskFlow. Quy trình: plan_preview → (xem issues) → plan_start (nháp, chưa ghi HRM) → "
+        "soạn/sửa kế hoạch bằng plan_submit_content → người dùng chốt → plan_confirm tạo việc 1 + việc con rồi "
+        "DỪNG ở Cổng 1. Chỉ người duyệt thật được duyệt cổng: "
         "hỏi người dùng và gọi plan_approve_gate kèm câu xác nhận nguyên văn của họ. Bạn (LLM) chỉ viết nội dung "
         "qua plan_submit_content; cấu trúc việc do mẫu quyết định."))
     lock = threading.Lock()
@@ -82,10 +90,22 @@ def create_server(planner_factory: Callable[[], Planner] = planner_from_env,
     def plan_start(plan_id: Annotated[str, Field(min_length=1, max_length=64)],
                    plan_hash: Annotated[str, Field(min_length=8, max_length=128, description="plan_hash từ plan_preview")],
                    request_id: Annotated[str, Field(min_length=8, max_length=64, description="Khóa idempotency do bạn sinh; gọi lại cùng giá trị trả về run cũ")],
-                   dry_run: Annotated[bool, Field(description="true = chỉ liệt kê hành động dự kiến, KHÔNG ghi HRM/SQLite")] = False) -> dict:
-        """Bắt đầu run cho một mã đầu mục (1 run/mã): tạo việc 1 + các việc con dưới task đầu mục rồi DỪNG ở
-        Cổng 1 (state WAIT_GATE_1). Idempotent theo request_id; plan_hash phải khớp bản preview. Nên gọi dry_run=true trước."""
-        return run(lambda p: p.start(plan_id, plan_hash, request_id, dry_run).model_dump(mode="json"))
+                   dry_run: Annotated[bool, Field(description="true = chỉ liệt kê hành động dự kiến, KHÔNG ghi HRM/SQLite")] = False,
+                   draft: Annotated[bool, Field(description="true (mặc định) = chỉ mở run ở DRAFT_PLAN, KHÔNG ghi HRM: soạn/sửa kế hoạch bằng plan_submit_content, người dùng chốt thì gọi plan_confirm mới tạo việc. false = tạo việc 1 ngay (cách cũ)")] = True) -> dict:
+        """Bắt đầu run cho một mã đầu mục (1 run/mã). Mặc định (draft=true) chỉ lưu kế hoạch nháp (state DRAFT_PLAN),
+        CHƯA tạo việc nào trên HRM; sau khi người dùng chốt kế hoạch, gọi plan_confirm để tạo việc 1 + các việc con
+        dưới task đầu mục rồi DỪNG ở Cổng 1 (WAIT_GATE_1). Idempotent theo request_id; plan_hash phải khớp bản preview.
+        Nên gọi dry_run=true trước."""
+        return run(lambda p: p.start(plan_id, plan_hash, request_id, dry_run, draft).model_dump(mode="json"))
+
+    @mcp.tool(annotations=rw)
+    def plan_confirm(run_id: RunId,
+                     approve_gate_1: Annotated[bool, Field(description="true (mặc định) = chốt kế hoạch cũng là duyệt Cổng 1 (chỉ khi người chạy chính là người duyệt cổng 1) rồi tạo luôn bước kế; false = dừng ở Cổng 1")] = True) -> dict:
+        """Người dùng ĐÃ chốt kế hoạch (DRAFT_PLAN): bây giờ mới tạo việc 1 + các việc con trên HRM (việc cha thuộc nhóm của
+        task đầu mục). Mặc định chốt kế hoạch = duyệt luôn Cổng 1 khi người chạy là người duyệt cổng: hoàn thành Cổng 1, hoàn
+        thành các việc đã qua và tạo bước kế (việc 'Phê duyệt' nếu có, chờ nó hoàn thành rồi mới tạo việc sau; không có thì
+        tạo việc sau ngay). Cổng giao cho người khác thì dừng ở Cổng 1. Chỉ gọi khi người dùng nói rõ chốt kế hoạch; không tự gọi."""
+        return run(lambda p: p.confirm_plan(run_id, approve_gate_1).model_dump(mode="json"))
 
     @mcp.tool(annotations=ro)
     def plan_status(run_id: RunId) -> dict:

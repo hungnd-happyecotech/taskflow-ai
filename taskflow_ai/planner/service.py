@@ -29,7 +29,7 @@ from taskflow_ai.client import AmbiguousWriteError, HrmApiError, HrmClient, HrmE
 from taskflow_ai.docx import DocMeta, render_docx
 from taskflow_ai.safety import redact, safe_filename
 
-from .models import (GATE_RE, ContentSection, Issue, Plan, PlanStep, Run, RunView, StepState,
+from .models import (APPROVAL_RE, GATE_RE,ContentSection, Issue, Plan, PlanStep, Run, RunView, StepState,
                      compute_hash)
 from .store import Store
 
@@ -229,6 +229,7 @@ class Planner:
                 assignee_id=it.get("assigneeId"), reporter_id=it.get("reporterId"),
                 start=it.get("startDate"), due=it.get("dueDate"), sort_order=it.get("sortOrder") or 0,
                 is_gate=bool(m), gate_no=int(m.group(1)) if m else None,
+                is_approval=parent_step is None and not m and bool(APPROVAL_RE.search(title)),
                 priority=it.get("priority"), tags=it.get("tags") or "",
                 status_id=status_of(it), description=it.get("description"),
                 task_type=it.get("taskType"), estimated_hours=it.get("estimatedHours"), radius=it.get("radius"),
@@ -254,10 +255,16 @@ class Planner:
             issues.append(Issue(level="error", code="NO_GATE", message="Mẫu không có việc 'Cổng n'; không thể chạy an toàn"))
         elif sorted(gates) != list(range(1, len(gates) + 1)):
             issues.append(Issue(level="error", code="GATE_SEQUENCE", message="Số cổng phải liên tục từ 1"))
+        defaulted = [s for s in steps if not s.assignee_id]
+        if defaulted:                                   # chưa có người nhận ⇒ mặc định chủ token (kể cả việc Cổng)
+            me = self.actor
+            for s in defaulted:
+                s.assignee_id, s.assignee_resolved = me, True
+            issues.append(Issue(level="warning", code="ASSIGNEE_DEFAULTED",
+                                message=f"{len(defaulted)} việc chưa có người nhận trong mẫu, mặc định giao cho chủ token "
+                                        f"({me}): " + "; ".join(s.name for s in defaulted)))
         for s in steps:
-            if not s.assignee_id:
-                issues.append(Issue(level="error", code="NO_ASSIGNEE", message=f"Việc '{s.name}' chưa có người nhận"))
-            elif not s.assignee_resolved:
+            if not s.assignee_resolved:
                 issues.append(Issue(level="error", code="ASSIGNEE_INVALID",
                                     message=f"Người nhận {s.assignee_id} của '{s.name}' không còn hợp lệ trên HRM"))
         fp = self._fingerprint(tpl)
@@ -267,11 +274,15 @@ class Planner:
         h = compute_hash(core)
         return Plan(plan_id=f"plan_{h[:16]}", plan_hash=h, work_code=work_code, template_id=template_id,
                     template_version=tpl_version, template_fingerprint=fp, apply_date=apply_date,
-                    parent_task_id=parent and parent["id"], project_id=parent and parent.get("projectId"),
+                    parent_task_id=parent and parent["id"], parent_title=parent and parent.get("title"),
+                    project_id=parent and parent.get("projectId"),
                     steps=steps, gates=gates, issues=issues)
 
     # =============================================================== start / resume
-    def start(self, plan_id: str, plan_hash: str, request_id: str, dry_run: bool = False) -> RunView:
+    def start(self, plan_id: str, plan_hash: str, request_id: str, dry_run: bool = False,
+              draft: bool = False) -> RunView:
+        """``draft=True``: chỉ lưu run vào SQLite ở DRAFT_PLAN (KHÔNG ghi HRM) để soạn/sửa kế hoạch;
+        việc chỉ được tạo trên HRM sau ``confirm_plan``."""
         prior = self.store.run_by_request_id(request_id)
         if prior:
             return self._reload_and_view(prior.run_id)
@@ -292,13 +303,41 @@ class Planner:
                   owner_user_id=self.actor, plan_id=plan.plan_id)
         steps = {s.step_id: StepState(step_id=s.step_id, external=bool(s.assignee_id and s.assignee_id != self.actor))
                  for s in plan.steps}
+        if draft:
+            run.state, run.wait_reason = "DRAFT_PLAN", self._DRAFT_WAIT
         ctx = _Ctx(run, plan, steps, dry_run, ReadOnlyClient(self.client) if dry_run else self.client)
         if not dry_run:
             self.store.insert_run(run, list(steps.values()))
             self._event(ctx, "run_created", {"plan_id": plan.plan_id, "plan_hash": plan.plan_hash,
-                                              "request_id": request_id, "template_version": plan.template_version})
+                                              "request_id": request_id, "template_version": plan.template_version,
+                                              "draft": draft})
+        if draft:
+            return self._view(ctx)
         with self._locked(ctx):
             self._advance(ctx)
+        return self._view(ctx)
+
+    _DRAFT_WAIT = "Kế hoạch đang soạn (chưa tạo việc trên HRM); người dùng chốt rồi gọi plan_confirm"
+
+    def confirm_plan(self, run_id: str, approve_gate_1: bool = True) -> RunView:
+        """Người dùng đã chốt kế hoạch: tạo việc 1 + việc con trên HRM. ``approve_gate_1`` (mặc định): chốt kế hoạch cũng là
+        duyệt Cổng 1 — nếu người chạy chính là người duyệt cổng (assignee việc Cổng 1) thì hoàn thành Cổng 1 bằng token
+        của họ rồi chạy tiếp tạo bước kế; cổng giao cho người khác thì vẫn dừng ở WAIT_GATE_1 chờ họ."""
+        ctx = self._load(run_id, False)
+        if ctx.run.state != "DRAFT_PLAN":
+            raise PlannerError(f"Run {run_id} đang {ctx.run.state}, không phải DRAFT_PLAN; không có kế hoạch để chốt")
+        with self._locked(ctx):
+            ctx = self._load(run_id, False)
+            if ctx.run.state != "DRAFT_PLAN":                       # có tiến trình khác chốt trước
+                raise PlannerError(f"Run {run_id} đã được chốt (state {ctx.run.state})")
+            self._event(ctx, "plan_confirmed", {"by": self.actor, "approve_gate_1": approve_gate_1})
+            self._set_state(ctx, "PLANNED", None)
+            self._advance(ctx)
+        gate1 = ctx.plan.gates.get(1)
+        if (approve_gate_1 and ctx.run.state == "WAIT_GATE_1" and ctx.run.gates_passed == 0 and gate1
+                and self._plan_step(ctx, gate1).assignee_id == self.actor):
+            return self.approve_gate(run_id, 1, f"Người dùng chốt kế hoạch {ctx.run.work_code}: duyệt cổng 1",
+                                     via="plan_confirm")
         return self._view(ctx)
 
     def resume(self, run_id: str, dry_run: bool = False, accept_template_version: int | None = None,
@@ -413,8 +452,6 @@ class Planner:
     def submit_content(self, run_id: str, step_id: str, revision: int, sections: list) -> RunView:
         ctx = self._load(run_id, False)
         ps = self._plan_step(ctx, step_id)
-        if ps.is_gate:
-            raise PlannerError("Việc cổng không có nội dung (cổng chỉ dùng để duyệt)")
         try:
             secs = _SECTIONS.validate_python(sections)
         except ValidationError as e:
@@ -492,7 +529,7 @@ class Planner:
 
     # =============================================================== lõi
     def _advance(self, ctx: _Ctx) -> None:
-        if ctx.run.state == "DONE":
+        if ctx.run.state in ("DONE", "DRAFT_PLAN"):                # DRAFT_PLAN: chưa chốt ⇒ không ghi HRM
             return
         self._guarded(ctx, lambda: self._advance_inner(ctx))
 
@@ -511,6 +548,7 @@ class Planner:
             return
         n_roots = 1 + max(s.root_index for s in ctx.plan.steps)
         while True:
+            self._complete_passed(ctx)                  # việc đã qua cổng phải hoàn thành TRƯỚC khi tạo giai đoạn kế
             block = self._blocking(ctx)
             if block:
                 self._set_state(ctx, *block)
@@ -520,6 +558,7 @@ class Planner:
                 continue
             self._set_state(ctx, "PUBLISH_ALL", None)
             break
+        self._complete_passed(ctx)
         self._publish_eligible(ctx)
         self._finalize(ctx)
 
@@ -540,13 +579,40 @@ class Planner:
             g += 1
         for ps in plan.steps:
             st = ctx.steps[ps.step_id]
-            if ps.parent_step_id is None and st.external and st.op_state == "CREATED" and not st.completed:
+            if ps.parent_step_id is None and (st.external or ps.is_approval) \
+                    and st.op_state == "CREATED" and not st.completed:
                 if self._external_done(ctx, st):
                     st.completed = True
                     self._save_step(ctx, st)
                     continue
                 return "WAIT_EXTERNAL", f"Chờ {ps.assignee_id} hoàn thành '{ps.name}' ({st.task_code})"
         return None
+
+    def _complete_passed(self, ctx: _Ctx) -> None:
+        for g in range(1, ctx.run.gates_passed + 1):     # idempotent: việc đã hoàn thành (auto_completed) bị bỏ qua
+            self._complete_past(ctx, g)
+
+    def _complete_past(self, ctx: _Ctx, g: int) -> None:
+        """Qua cổng g ⇒ các việc đã qua (root_index ≤ root của cổng) của CHÍNH chủ run phải hoàn thành. Trừ: việc Cổng
+        (điểm chặn duyệt thủ công), việc của người khác (tự họ hoàn thành) và việc 'Phê duyệt' (người duyệt hoàn thành)."""
+        gate_root = self._plan_step(ctx, ctx.plan.gates[g]).root_index
+        me = self.actor                                  # chỉ hoàn thành việc giao cho CHÍNH người đang chạy (token của họ)
+        todo = [ps for ps in ctx.plan.steps
+                if ps.root_index <= gate_root and not ps.is_gate and not ps.is_approval and ps.assignee_id == me
+                and ctx.steps[ps.step_id].op_state == "CREATED" and not ctx.steps[ps.step_id].auto_completed]
+        todo.sort(key=lambda s: s.parent_step_id is None)             # việc con trước, việc cha sau
+        for ps in todo:
+            st = ctx.steps[ps.step_id]
+            if ctx.dry or not st.task_id or st.task_id.startswith("dry:"):
+                ctx.actions.append({"action": "complete_task", "step_id": ps.step_id})
+                continue
+            if not self.complete_status_id:
+                raise PlannerError("Chưa cấu hình HRM_COMPLETE_STATUS_ID (status IsComplete) để hoàn thành việc đã qua")
+            self.client.task_update_status(st.task_id, self.complete_status_id)
+            st.auto_completed = True
+            self._save_step(ctx, st)
+            self._event(ctx, "task_completed", {"step_id": ps.step_id, "task_id": st.task_id, "gate_no": g})
+            ctx.actions.append({"action": "complete_task", "step_id": ps.step_id, "task_id": st.task_id})
 
     def _gate_check(self, ctx: _Ctx, g: int, gs: StepState) -> tuple[bool, str]:
         approver = self._plan_step(ctx, gs.step_id).assignee_id
@@ -641,9 +707,16 @@ class Planner:
     def _create_payload(plan: Plan, ps: PlanStep, parent_id: str | None, marker: str) -> dict:
         """TaskModel của HRM (camelCase): ``title`` (không ``name``), ``statusId`` hợp lệ, và các trường chi tiết
         từ preview khi DTO create có field tương ứng. Marker giữ trong tags chỉ để truy vết."""
+        title, parent_id, group_id = ps.name, parent_id, None
+        if ps.parent_step_id is None:
+            # Việc cha: tên "<tên việc> - <mã> - <tên công việc gốc>"; KHÔNG lồng dưới task gốc (ParentTaskId) mà thuộc
+            # nhóm công việc của nó (TemplateTaskId = id task gốc, như HRM áp mẫu kiểu Group). Việc con vẫn lồng qua ParentTaskId.
+            title = " - ".join(x for x in (ps.name, plan.work_code, plan.parent_title) if x)
+            parent_id, group_id = None, plan.parent_task_id
         p: dict[str, Any] = {
-            "title": ps.name, "description": ps.description or f"[{plan.work_code}] {ps.name}",
-            "projectId": plan.project_id, "parentTaskId": parent_id, "assigneeId": ps.assignee_id,
+            "title": title, "description": ps.description or f"[{plan.work_code}] {ps.name}",
+            "projectId": plan.project_id, "parentTaskId": parent_id, "templateTaskId": group_id,
+            "assigneeId": ps.assignee_id,
             "reporterId": ps.reporter_id, "statusId": ps.status_id, "priority": ps.priority,
             "taskType": ps.task_type, "startDate": ps.start, "dueDate": ps.due,
             "estimatedHours": ps.estimated_hours, "radius": ps.radius, "sortOrder": ps.sort_order,
@@ -660,9 +733,11 @@ class Planner:
         final = ctx.run.state in ("PUBLISH_ALL", "DONE")
         for ps in ctx.plan.steps:
             st = ctx.steps[ps.step_id]
-            if ps.is_gate or not st.content or not st.task_id or st.published_hash == st.content_hash:
+            if not st.content or not st.task_id or st.published_hash == st.content_hash:
                 continue
-            if final or (ctx.run.gates_passed >= 1 and not st.external):
+            # việc của chính chủ run, việc Cổng (mô tả kế hoạch) và việc 'Phê duyệt' (tóm tắt chức năng để người khác duyệt):
+            # đăng ngay khi đã tạo; việc khác của người khác giữ nháp tới khi Cổng cuối được duyệt.
+            if final or not st.external or ps.is_gate or ps.is_approval:
                 self._publish(ctx, ps, st)
 
     def _publish(self, ctx: _Ctx, ps: PlanStep, st: StepState) -> None:
