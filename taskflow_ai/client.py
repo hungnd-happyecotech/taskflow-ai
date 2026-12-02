@@ -23,6 +23,7 @@ from typing import Any, Callable, ContextManager
 
 import httpx
 
+from .auth_store import AuthLockTimeout
 from .safety import redact, safe_filename
 
 log = logging.getLogger("taskflow_ai.client")
@@ -204,16 +205,22 @@ class HrmClient:
         return body
 
     def _do_refresh(self) -> None:
-        with (self._refresh_lock() if self._refresh_lock else contextlib.nullcontext()):
-            if self._reload_tokens:
-                cur = self._reload_tokens()
-                if cur and cur[1] and cur[1] != self._refresh:
-                    # tiến trình khác (server MCP kia) đã xoay token trong lúc ta chờ khóa ⇒ nạp cặp mới, KHÔNG refresh nữa
-                    self._token = cur[0] or self._token
-                    self._refresh = cur[1]
-                    self._me = None
-                    return
-            self._refresh_locked()
+        try:
+            with (self._refresh_lock() if self._refresh_lock else contextlib.nullcontext()):
+                self._refresh_in_lock()
+        except AuthLockTimeout:
+            raise HrmAuthError("Không lấy được khóa refresh token (tiến trình khác giữ quá lâu); thử lại sau") from None
+
+    def _refresh_in_lock(self) -> None:
+        if self._reload_tokens:
+            cur = self._reload_tokens()
+            if cur and cur[1] and cur[1] != self._refresh:
+                # tiến trình khác (server MCP kia) đã xoay token trong lúc ta chờ khóa ⇒ nạp cặp mới, KHÔNG refresh nữa
+                self._token = cur[0] or self._token
+                self._refresh = cur[1]
+                self._me = None
+                return
+        self._refresh_locked()
 
     def _refresh_locked(self) -> None:
         # HRM yêu cầu {identity, refreshToken} (cả hai [Required]); không gửi access token cũ.

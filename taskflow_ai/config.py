@@ -35,7 +35,7 @@ class Settings(BaseModel):
         auth_path = e.get("TASKFLOW_AI_AUTH") or DEFAULT_AUTH_PATH
         tok, rt, identity = e.get("HRM_TOKEN") or "", e.get("HRM_REFRESH_TOKEN") or None, e.get("HRM_IDENTITY") or None
         seed = AuthStore.seed_of(rt)
-        saved = AuthStore(auth_path).load()
+        saved = AuthStore(auth_path, e["HRM_BASE_URL"]).load()   # chỉ cặp của ĐÚNG môi trường (base_url)
         # Cặp token đã xoay vòng được dùng khi: không cấp gì qua env, hoặc refresh token env chính là hạt giống của nó.
         # Cấp refresh token MỚI (seed khác) hoặc access token tường minh ⇒ bỏ qua file.
         if saved and ((rt is None and not tok) or (rt is not None and saved.get("seed") == seed)):

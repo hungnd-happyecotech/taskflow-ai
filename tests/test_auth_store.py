@@ -64,7 +64,7 @@ def test_settings_requires_some_credential(tmp_path):
 def test_saved_rotated_pair_wins_over_the_same_env_seed_but_new_env_seed_wins_over_saved(tmp_path):
     e = env(tmp_path, HRM_REFRESH_TOKEN="rt-seed", HRM_IDENTITY="ecotech")
     seed = Settings.from_env(e).seed
-    AuthStore(e["TASKFLOW_AI_AUTH"]).save(identity="ecotech", access="acc-new", refresh="rt-rotated", seed=seed)
+    AuthStore(e["TASKFLOW_AI_AUTH"], e["HRM_BASE_URL"]).save(identity="ecotech", access="acc-new", refresh="rt-rotated", seed=seed)
     s = Settings.from_env(e)                                                  # cùng seed ⇒ dùng cặp đã xoay vòng
     assert s.refresh_token.get_secret_value() == "rt-rotated" and s.token.get_secret_value() == "acc-new"
     s2 = Settings.from_env({**e, "HRM_REFRESH_TOKEN": "rt-brand-new"})        # người dùng cấp token mới ⇒ bỏ bản cũ
@@ -73,7 +73,7 @@ def test_saved_rotated_pair_wins_over_the_same_env_seed_but_new_env_seed_wins_ov
 
 def test_file_only_mode_and_explicit_access_token_mode(tmp_path):
     e = env(tmp_path)
-    AuthStore(e["TASKFLOW_AI_AUTH"]).save(identity="ecotech", access="a", refresh="r", seed="x")
+    AuthStore(e["TASKFLOW_AI_AUTH"], e["HRM_BASE_URL"]).save(identity="ecotech", access="a", refresh="r", seed="x")
     s = Settings.from_env(e)                                                  # không env nào ⇒ dùng file
     assert s.refresh_token.get_secret_value() == "r" and s.identity == "ecotech"
     s2 = Settings.from_env({**e, "HRM_TOKEN": "explicit"})                    # cấp access token tường minh ⇒ không dùng file
@@ -89,6 +89,6 @@ def test_planner_from_env_persists_rotated_pair(tmp_path, monkeypatch):
         monkeypatch.setenv(k, v)
     p = srv.planner_from_env(transport=fake.transport)
     p.client.task_get_by_id(fake.parent_id)
-    saved = json.loads(open(e["TASKFLOW_AI_AUTH"]).read())
+    saved = json.loads(open(e["TASKFLOW_AI_AUTH"]).read())["envs"]["https://hrm.test"]
     assert saved["refresh"] == "rt-u-dev" and saved["access"] == "tok-u-dev" and saved["identity"] == "ecotech"
     assert stat.S_IMODE(os.stat(e["TASKFLOW_AI_AUTH"]).st_mode) == 0o600

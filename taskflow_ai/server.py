@@ -34,7 +34,7 @@ class Section(BaseModel):
 
 def planner_from_env(transport=None) -> Planner:
     s = Settings.from_env()
-    store = AuthStore(s.auth_path)
+    store = AuthStore(s.auth_path, s.base_url)
 
     def persist(access: str, refresh: str | None) -> None:     # refresh token xoay vòng ⇒ ghi cặp mới (0600)
         store.save(identity=s.identity, access=access, refresh=refresh, seed=s.seed)

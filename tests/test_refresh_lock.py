@@ -64,7 +64,7 @@ def test_two_processes_refresh_once_and_share_rotated_pair(tmp_path):
     assert all(r[0] == "ok" for r in results), results
     assert st["n"] == 1 and st["rejected"] == 0, st                  # HRM chỉ thấy MỘT lần refresh, không bị từ chối
     assert {r[1] for r in results} == {"R1"} and {r[2] for r in results} == {"A1"}
-    saved = AuthStore(auth).load()
+    saved = AuthStore(auth, "http://hrm.test").load()
     assert saved["refresh"] == "R1" and saved["access"] == "A1"
     assert os.path.exists(auth + ".lock")
 
@@ -79,3 +79,47 @@ def test_lock_is_exclusive_and_reload_skips_refresh(tmp_path):
                   (store.load()["access"], store.load()["refresh"]))
     c._do_refresh()
     assert calls == [] and c._refresh == "R9" and c._token == "A9"
+
+
+def test_lock_times_out_with_clear_error_and_releases(tmp_path):
+    import pytest
+    from taskflow_ai.auth_store import AuthLockTimeout
+    store = AuthStore(str(tmp_path / "auth.json"), "https://hrm.test")
+    with store.lock():
+        t0 = time.monotonic()
+        with pytest.raises(AuthLockTimeout, match="auth.json.lock"):
+            with store.lock(timeout=0.3):
+                pass
+        assert time.monotonic() - t0 < 5
+        # qua HrmClient: lỗi rõ ràng, không treo
+        from taskflow_ai.client import HrmAuthError
+        c = HrmClient("http://hrm.test", "A0", refresh_token="R0", identity="eco",
+                      refresh_lock=lambda: store.lock(timeout=0.2))
+        with pytest.raises(HrmAuthError, match="khóa refresh token"):
+            c._do_refresh()
+    with store.lock(timeout=0.5):          # khóa đã nhả sau khi thoát
+        pass
+
+
+def test_tokens_are_keyed_by_environment_and_never_cross(tmp_path, monkeypatch):
+    from taskflow_ai.config import Settings
+    auth = str(tmp_path / "auth.json")
+    dev = AuthStore(auth, "https://dev.hrm.test/")
+    prod = AuthStore(auth, "https://hrm.prod.test")
+    dev.save(identity="eco", access="dev-a", refresh="dev-r", seed="s")
+    assert prod.load() is None                                       # prod không thấy token dev
+    prod.save(identity="eco", access="prod-a", refresh="prod-r", seed="s")
+    assert dev.load()["refresh"] == "dev-r" and prod.load()["refresh"] == "prod-r"   # ghi prod không đè dev
+    assert AuthStore(auth, "HTTPS://DEV.hrm.test").load()["refresh"] == "dev-r"      # chuẩn hóa base_url
+    base = {"TASKFLOW_AI_AUTH": auth, "TASKFLOW_AI_DB": str(tmp_path / "s.db")}
+    s_dev = Settings.from_env({**base, "HRM_BASE_URL": "https://dev.hrm.test"})
+    s_prod = Settings.from_env({**base, "HRM_BASE_URL": "https://hrm.prod.test"})
+    assert s_dev.refresh_token.get_secret_value() == "dev-r" and s_prod.refresh_token.get_secret_value() == "prod-r"
+    with __import__("pytest").raises(ValueError):                    # môi trường lạ: không nạp gì, không mượn token môi trường khác
+        Settings.from_env({**base, "HRM_BASE_URL": "https://other.test"})
+
+
+def test_legacy_flat_file_is_ignored(tmp_path):
+    p = tmp_path / "auth.json"
+    p.write_text(json.dumps({"identity": "eco", "access": "a", "refresh": "r", "seed": "s"}))
+    assert AuthStore(str(p), "https://hrm.test").load() is None
