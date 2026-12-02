@@ -39,9 +39,17 @@ def planner_from_env(transport=None) -> Planner:
     def persist(access: str, refresh: str | None) -> None:     # refresh token xoay vòng ⇒ ghi cặp mới (0600)
         store.save(identity=s.identity, access=access, refresh=refresh, seed=s.seed)
 
+    def reload() -> tuple[str, str | None] | None:             # trong khóa: cặp token mới nhất do tiến trình khác ghi (cùng seed)
+        data = store.load()
+        if not data or data.get("seed") != s.seed:
+            return None
+        return data.get("access") or "", data.get("refresh")
+
     client = HrmClient(s.base_url, s.token.get_secret_value(), timeout=s.timeout, identity=s.identity, actor_id=s.actor_id,
                        refresh_token=s.refresh_token.get_secret_value() if s.refresh_token else None,
-                       transport=transport, on_tokens=persist if s.refresh_token else None)
+                       transport=transport, on_tokens=persist if s.refresh_token else None,
+                       refresh_lock=store.lock if s.refresh_token else None,
+                       reload_tokens=reload if s.refresh_token else None)
     return Planner(Store(s.db_path), client, complete_status_id=s.complete_status_id)
 
 

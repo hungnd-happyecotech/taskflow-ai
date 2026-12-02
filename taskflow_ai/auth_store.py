@@ -2,9 +2,12 @@
 nếu không lần khởi động sau sẽ mất đăng nhập. File quyền 0600, ghi nguyên tử, không bao giờ in ra."""
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 DEFAULT_PATH = str(Path.home() / ".taskflow-ai" / "auth.json")
@@ -25,6 +28,25 @@ class AuthStore:
         except (OSError, ValueError):
             return None
         return data if isinstance(data, dict) and data.get("refresh") else None
+
+    @contextlib.contextmanager
+    def lock(self) -> Iterator[None]:
+        """Khóa độc quyền liên tiến trình (fcntl.flock) trên file ``.lock`` cạnh auth.json. Hai server MCP
+        (plugin + repo) dùng chung auth.json: refresh token xoay vòng nên chỉ một tiến trình được refresh một lúc."""
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(self.path.parent, 0o700)
+        except OSError:
+            pass
+        fd = os.open(self.path.with_name(self.path.name + ".lock"), os.O_WRONLY | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
 
     def save(self, *, identity: str | None, access: str, refresh: str | None, seed: str | None) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)

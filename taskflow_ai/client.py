@@ -14,11 +14,12 @@ Token không bao giờ vào log / thông báo lỗi.
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import logging
 import time
 import uuid
-from typing import Any, Callable
+from typing import Any, Callable, ContextManager
 
 import httpx
 
@@ -56,8 +57,13 @@ class HrmClient:
                  identity: str | None = None, actor_id: str | None = None,
                  transport: httpx.BaseTransport | None = None, max_retries: int = 3,
                  timeout: float = 30.0, sleep: Callable[[float], None] = time.sleep,
-                 on_tokens: Callable[[str, str | None], None] | None = None):
-        self._on_tokens = on_tokens          # gọi sau mỗi lần refresh thành công: HRM xoay vòng refresh token ⇒ phải ghi bền
+                 on_tokens: Callable[[str, str | None], None] | None = None,
+                 refresh_lock: Callable[[], ContextManager[Any]] | None = None,
+                 reload_tokens: Callable[[], tuple[str, str | None] | None] | None = None):
+        # refresh_lock: khóa liên tiến trình bao quanh refresh; reload_tokens: đọc lại cặp token mới nhất đã lưu (trong khóa)
+        self._refresh_lock = refresh_lock
+        self._reload_tokens = reload_tokens
+        self._on_tokens = on_tokens         # gọi sau mỗi lần refresh thành công: HRM xoay vòng refresh token ⇒ phải ghi bền
         self._token = token
         self._refresh = refresh_token
         self._identity = identity
@@ -198,6 +204,18 @@ class HrmClient:
         return body
 
     def _do_refresh(self) -> None:
+        with (self._refresh_lock() if self._refresh_lock else contextlib.nullcontext()):
+            if self._reload_tokens:
+                cur = self._reload_tokens()
+                if cur and cur[1] and cur[1] != self._refresh:
+                    # tiến trình khác (server MCP kia) đã xoay token trong lúc ta chờ khóa ⇒ nạp cặp mới, KHÔNG refresh nữa
+                    self._token = cur[0] or self._token
+                    self._refresh = cur[1]
+                    self._me = None
+                    return
+            self._refresh_locked()
+
+    def _refresh_locked(self) -> None:
         # HRM yêu cầu {identity, refreshToken} (cả hai [Required]); không gửi access token cũ.
         resp = self._http.post("/api/auth/refresh", json={"identity": self._identity, "refreshToken": self._refresh})
         if resp.status_code != 200:
