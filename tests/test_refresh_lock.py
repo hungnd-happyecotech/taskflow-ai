@@ -119,7 +119,33 @@ def test_tokens_are_keyed_by_environment_and_never_cross(tmp_path, monkeypatch):
         Settings.from_env({**base, "HRM_BASE_URL": "https://other.test"})
 
 
-def test_legacy_flat_file_is_ignored(tmp_path):
+def test_legacy_flat_file_without_proof_is_ignored(tmp_path):
     p = tmp_path / "auth.json"
     p.write_text(json.dumps({"identity": "eco", "access": "a", "refresh": "r", "seed": "s"}))
     assert AuthStore(str(p), "https://hrm.test").load() is None
+
+
+def test_legacy_flat_file_migrates_only_when_it_belongs_to_this_env(tmp_path):
+    from taskflow_ai.config import Settings
+    auth = tmp_path / "auth.json"
+    seed = AuthStore.seed_of("rt-seed")
+    flat = {"identity": "eco", "access": "a-rot", "refresh": "r-rot", "seed": seed}
+    base = {"HRM_BASE_URL": "https://hrm.test", "TASKFLOW_AI_AUTH": str(auth), "TASKFLOW_AI_DB": str(tmp_path / "s.db")}
+    # 1) seed khớp refresh token env của môi trường này ⇒ migrate, giữ cặp đã xoay vòng
+    auth.write_text(json.dumps(flat))
+    s = Settings.from_env({**base, "HRM_REFRESH_TOKEN": "rt-seed", "HRM_IDENTITY": "eco"})
+    assert s.refresh_token.get_secret_value() == "r-rot" and s.token.get_secret_value() == "a-rot"
+    data = json.loads(auth.read_text())
+    assert list(data) == ["envs"] and data["envs"]["https://hrm.test"]["refresh"] == "r-rot"
+    # 2) file phẳng của token KHÁC (seed lệch) ⇒ bỏ qua, không đụng file
+    auth.write_text(json.dumps(flat))
+    s2 = Settings.from_env({**base, "HRM_REFRESH_TOKEN": "rt-other", "HRM_IDENTITY": "eco"})
+    assert s2.refresh_token.get_secret_value() == "rt-other"
+    assert json.loads(auth.read_text()) == flat
+    # 3) file phẳng có base_url của môi trường khác ⇒ bỏ qua; cùng base_url ⇒ migrate
+    auth.write_text(json.dumps({**flat, "base_url": "https://prod.test"}))
+    assert AuthStore(str(auth), "https://hrm.test").migrate_legacy(seed) is False
+    auth.write_text(json.dumps({**flat, "base_url": "https://HRM.test/"}))
+    assert AuthStore(str(auth), "https://hrm.test").migrate_legacy(None) is True
+    assert AuthStore(str(auth), "https://hrm.test").load()["refresh"] == "r-rot"
+    assert AuthStore(str(auth), "https://prod.test").load() is None

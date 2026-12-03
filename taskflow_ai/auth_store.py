@@ -71,7 +71,31 @@ class AuthStore:
             finally:
                 os.close(fd)
 
-    def save(self, *, identity: str | None, access: str, refresh: str | None, seed: str | None) -> None:
+    def migrate_legacy(self, seed: str | None) -> bool:
+        """File phẳng cũ (không gắn môi trường) → dạng ``envs``. Chỉ migrate khi chắc chắn thuộc môi trường này:
+        ``base_url`` trong file khớp, hoặc ``seed`` khớp refresh token do người dùng cấp cho môi trường này qua env.
+        Khác môi trường / không xác minh được thì để nguyên file (không đụng). Trả True nếu đã migrate."""
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        if not isinstance(data, dict) or "envs" in data or not data.get("refresh"):
+            return False
+        file_url = str(data.get("base_url") or "").strip().rstrip("/").lower()
+        if not ((file_url and file_url == self.key) or (not file_url and seed and data.get("seed") == seed)):
+            return False
+        try:
+            with self.lock(timeout=5.0):
+                # đọc lại trong khóa: tiến trình khác có thể đã migrate/ghi dạng mới
+                cur = json.loads(self.path.read_text(encoding="utf-8"))
+                if not isinstance(cur, dict) or "envs" in cur:
+                    return False
+                self._write_envs({self.key: {k: cur.get(k) for k in ("identity", "access", "refresh", "seed")}})
+        except (AuthLockTimeout, OSError, ValueError):
+            return False
+        return True
+
+    def _write_envs(self, envs: dict) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         try:
             os.chmod(self.path.parent, 0o700)
@@ -80,7 +104,15 @@ class AuthStore:
         tmp = self.path.with_name(self.path.name + ".tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
-            envs = self._read_envs()
-            envs[self.key] = {"identity": identity, "access": access, "refresh": refresh, "seed": seed}
             json.dump({"envs": envs}, f)
         os.replace(tmp, self.path)
+
+    def save(self, *, identity: str | None, access: str, refresh: str | None, seed: str | None) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(self.path.parent, 0o700)
+        except OSError:
+            pass
+        envs = self._read_envs()
+        envs[self.key] = {"identity": identity, "access": access, "refresh": refresh, "seed": seed}
+        self._write_envs(envs)
