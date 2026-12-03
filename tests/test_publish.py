@@ -48,7 +48,7 @@ def test_same_content_is_not_uploaded_twice(fake, db):
     assert len(docs_of(fake, t["id"])) == 1
     assert fake.write_count("/api/attachment/delete") == 0
     p.resume(run.run_id)
-    assert fake.write_count("/api/attachment/create") == 1
+    assert fake.write_count("/api/attachment/create") == 2
 
 
 def test_changed_content_deletes_old_and_creates_new(fake, db):
@@ -58,7 +58,7 @@ def test_changed_content_deletes_old_and_creates_new(fake, db):
     t = task_by_step(fake, "d1a")
     (att,) = docs_of(fake, t["id"])
     assert "Bản sửa đổi" in text_of(fake, att)
-    assert fake.write_count("/api/attachment/delete") == 1
+    assert fake.write_count("/api/attachment/delete") == 2
 
 
 def test_foreign_files_in_result_group_are_never_deleted(fake, db):
@@ -79,7 +79,7 @@ def test_timeout_after_upload_commit_then_resume_creates_no_duplicate(fake, db):
     assert len(docs_of(fake, t["id"])) == 1                       # đối soát ngay theo tên, không tạo lại
     out = p.resume(run.run_id)
     assert len(docs_of(fake, t["id"])) == 1
-    assert fake.write_count("/api/attachment/create") == 1
+    assert fake.write_count("/api/attachment/create") == 2
     assert out.last_error is None and next(s for s in out.steps if s["step_id"] == "d1a")["published"]
 
 
@@ -100,7 +100,7 @@ def test_kill_between_upload_and_state_write_then_resume_creates_no_duplicate(fa
     p2 = planner_for(fake, db)                                    # tiến trình mới, cùng SQLite
     p2.store.force_release_lease(run.run_id)
     out = p2.resume(run.run_id)
-    assert len(docs_of(fake, t["id"])) == 1 and fake.write_count("/api/attachment/create") == 1
+    assert len(docs_of(fake, t["id"])) == 1 and fake.write_count("/api/attachment/create") == 2
     assert next(s for s in out.steps if s["step_id"] == "d1a")["published"]
 
 
@@ -129,7 +129,7 @@ def test_result_writer_hook_gets_summary_after_publish_and_not_in_dry_run(fake, 
     p.resume(run.run_id)
     p.submit_content(run.run_id, "d1a", 0, SECS)
     t = task_by_step(fake, "d1a")
-    assert len(seen) == 1 and seen[0][0] == t["id"]
+    assert len(seen) == 2 and seen[0][0] == t["id"]
     assert "Mục tiêu" in seen[0][1] and ".docx" in seen[0][1]
 
 
@@ -180,3 +180,26 @@ def test_gate_approval_unaffected_by_template_change(fake, db):
     out = lead.approve_gate(run.run_id, 1, GOOD)
     assert fake.write_count("/api/task/update-status") == 1
     assert out.state == "WAIT_EXTERNAL"
+
+
+# ------------------------------------------------------------------ Cổng tự tổng hợp kế hoạch từ việc con
+def test_gate_auto_composes_plan_docx_from_sibling_steps(fake, db):
+    p, plan, run = started(fake, db)          # đang chờ Cổng 1, d1g đã tạo
+    p.submit_content(run.run_id, "d1a", 0, SECS)
+    (att,) = docs_of(fake, task_by_step(fake, "d1g")["id"])
+    assert att["fileName"].endswith(".docx")
+    txt = text_of(fake, att)
+    assert "Đăng nhập một lần cho người dùng nội bộ" in txt and "Soạn đặc tả" in txt
+
+
+def test_gate_own_content_is_not_overridden_and_sibling_change_updates_auto_gate(fake, db):
+    p, plan, run = started(fake, db)
+    p.submit_content(run.run_id, "d1a", 0, SECS)
+    p.submit_content(run.run_id, "d1a", 1, [{"heading": "Mới", "text": "Nội dung đã đổi"}])
+    (att,) = docs_of(fake, task_by_step(fake, "d1g")["id"])           # bản cũ được dọn, chỉ còn 1 file
+    assert "Nội dung đã đổi" in text_of(fake, att)
+    p.submit_content(run.run_id, "d1g", 0, [{"heading": "Riêng", "text": "Cổng tự soạn"}])
+    p.submit_content(run.run_id, "d1a", 2, [{"heading": "Khác", "text": "Không được chen vào cổng"}])
+    (att,) = docs_of(fake, task_by_step(fake, "d1g")["id"])
+    txt = text_of(fake, att)
+    assert "Cổng tự soạn" in txt and "Không được chen vào cổng" not in txt

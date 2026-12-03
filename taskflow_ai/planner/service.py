@@ -763,10 +763,28 @@ class Planner:
             p["checklists"] = [{"title": t, "sortOrder": i} for i, t in enumerate(ps.checklist_titles)]   # H: 0-based
         return {k: v for k, v in p.items() if v is not None}
 
+    def _compose_gate_content(self, ctx: _Ctx, gate: PlanStep, st: StepState) -> None:
+        """Việc Cổng chưa có nội dung do người soạn (content_rev == 0) ⇒ tự tổng hợp từ nội dung các việc con cùng cha
+        (không phải Cổng) để người duyệt có đủ kế hoạch ngay trong việc Cổng. Soạn riêng cho Cổng (rev ≥ 1) thì giữ nguyên."""
+        if not gate.is_gate or st.content_rev != 0:
+            return
+        secs: list[ContentSection] = []
+        for sib in ctx.plan.steps:
+            if sib.parent_step_id != gate.parent_step_id or sib.is_gate or sib.step_id == gate.step_id:
+                continue
+            for s in ctx.steps[sib.step_id].content or []:
+                secs.append(ContentSection(heading=f"{sib.name} — {s.heading}"[:200], text=s.text))
+        if not secs:
+            return
+        h = hashlib.sha256(json.dumps([s.model_dump() for s in secs], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        if h != st.content_hash:
+            st.content, st.content_hash = secs, h
+
     def _publish_eligible(self, ctx: _Ctx) -> None:
         final = ctx.run.state in ("PUBLISH_ALL", "DONE")
         for ps in ctx.plan.steps:
             st = ctx.steps[ps.step_id]
+            self._compose_gate_content(ctx, ps, st)
             if not st.content or not st.task_id or st.published_hash == st.content_hash:
                 continue
             # việc của chính chủ run, việc Cổng (mô tả kế hoạch) và việc 'Phê duyệt' (tóm tắt chức năng để người khác duyệt):

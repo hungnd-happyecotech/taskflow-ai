@@ -48,7 +48,7 @@ def test_content_drafted_before_confirm_is_published_when_task_is_created(fake, 
     assert fake.write_count("/api/attachment/create") == 0             # nháp: chưa đẩy file nào
     run = p.confirm_plan(run.run_id)
     assert run.state == "WAIT_GATE_1" and next(s for s in run.steps if s["step_id"] == "d1a")["published"]
-    assert fake.write_count("/api/attachment/create") == 1             # việc tạo xong ⇒ đã có file đính kèm
+    assert fake.write_count("/api/attachment/create") == 2             # việc tạo xong ⇒ có file (d1a + Cổng tự tổng hợp)
 
 
 def test_content_submitted_after_confirm_is_published_before_gate1(fake, db):

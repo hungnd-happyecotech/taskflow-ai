@@ -147,7 +147,8 @@ def create_server(planner_factory: Callable[[], Planner] = planner_from_env,
                             sections: Annotated[list[Section], Field(min_length=1, max_length=50, description="Nội dung theo mục")]) -> dict:
         """Lưu nội dung (do bạn soạn) cho một bước thành nháp có version. Việc của chính chủ run được đăng lên
         'kết quả' task ngay sau Cổng 1; việc của người khác chỉ giữ nháp nội bộ tới khi Cổng 2 được duyệt.
-        Không dùng cho việc 'Cổng'."""
+        Việc 'Cổng' và việc 'Phê duyệt' cũng nhận nội dung và được đăng ngay (file .docx trong 'kết quả'). Cổng không soạn
+        riêng thì tự tổng hợp từ nội dung các việc con cùng cha (vd Cổng 1 = kế hoạch của các việc 'plan.*')."""
         return run(lambda p: p.submit_content(run_id, step_id, revision, [s.model_dump() for s in sections]).model_dump(mode="json"))
 
     @mcp.tool(annotations=rw)

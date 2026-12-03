@@ -174,11 +174,11 @@ def test_own_content_published_as_soon_as_task_exists_others_stay_draft(fake, db
     p, _, run = started(fake, db)
     p.submit_content(run.run_id, "d1a", 0, [{"heading": "Đặc tả", "text": "nội dung"}])
     t = task_by_step(fake, "d1a")                                   # việc của chính chủ run: đăng ngay, không chờ Cổng 1
-    assert [a["entityId"] for a in fake.attachments.values()] == [t["id"]]
-    assert next(iter(fake.attachments.values()))["fileGroup"] == 1
+    assert sorted(a["entityId"] for a in fake.attachments.values()) == sorted([t["id"], task_by_step(fake, "d1g")["id"]])
+    assert all(a["fileGroup"] == 1 for a in fake.attachments.values())
     fake.complete(task_by_step(fake, "d1g")["id"], by="u-lead")
     p.resume(run.run_id)
-    assert len(fake.attachments) == 1                               # resume không đăng thêm/trùng
+    assert len(fake.attachments) == 2                               # resume không đăng thêm/trùng (d1a + Cổng)
 
 
 # ---------------------------------------------------------------- A4: cổng 2 → publish toàn bộ
@@ -200,8 +200,9 @@ def test_gate2_publishes_everything_and_done(fake, db):
     run = p.resume(run.run_id)
     assert run.state == "DONE"
     owners = sorted(a["entityId"] for a in fake.attachments.values())
-    assert owners == sorted(task_by_step(fake, s)["id"] for s in non_gate)
-    assert fake.write_count("/api/attachment/create") == 6
+    d1g = task_by_step(fake, "d1g")["id"]                          # Cổng 1 tự tổng hợp từ việc con cùng cha
+    assert owners == sorted([task_by_step(fake, s)["id"] for s in non_gate] + [d1g])
+    assert fake.write_count("/api/attachment/create") == 7
 
 
 def test_gate2_with_missing_content_waits_in_publish_all(fake, db):
@@ -234,9 +235,8 @@ def test_revised_content_replaces_attachment(fake, db):
     p.resume(run.run_id)
     p.submit_content(run.run_id, "d1a", 0, [{"heading": "v1", "text": "x"}])
     p.submit_content(run.run_id, "d1a", 1, [{"heading": "v2", "text": "y"}])
-    assert len(fake.attachments) == 1
-    assert "-v2-" in next(iter(fake.attachments.values()))["fileName"]
-    assert next(iter(fake.attachments.values()))["fileName"].endswith(".docx")
+    mine = [a for a in fake.attachments.values() if a["entityId"] == task_by_step(fake, "d1a")["id"]]
+    assert len(mine) == 1 and "-v2-" in mine[0]["fileName"] and mine[0]["fileName"].endswith(".docx")
 
 
 # ---------------------------------------------------------------- A5: idempotency / resume
